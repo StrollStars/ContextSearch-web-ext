@@ -24,17 +24,16 @@ function getSelectedText(el) {
 	return el.value.substring(el.selectionStart, el.selectionEnd);
 }
 
-browser.runtime.sendMessage({action: "getUserOptions"}).then( async uo => {
+sendMessage({action: "getUserOptions"}).then( async uo => {
 	userOptions = uo;
-	
-	makeSearchBar();
-	makeAddEngineBar();
 
-	let singleColumn = window == top ? userOptions.searchBarUseOldStyle : userOptions.sideBar.singleColumn;
+	if ( checkForQuery() ) return;
+	
+	let singleColumn = window == top ? userOptions.searchBarDefaultView === 'text' : userOptions.sideBar.singleColumn;
 
 	await setTheme();
 	await setUserStyles();
-	await makeQuickMenu({type: window == top ? "searchbar" : "sidebar", singleColumn: singleColumn})
+	await makeQuickMenu({type: window == top ? "searchbar" : "sidebar", singleColumn: singleColumn, contexts:[]})
 		.then( qme => {
 			document.body.appendChild(qme);
 			
@@ -45,11 +44,17 @@ browser.runtime.sendMessage({action: "getUserOptions"}).then( async uo => {
 	// override layout
 	setLayoutOrder( qm.dataset.menu === "sidebar" ? userOptions.sideBar.domLayout : userOptions.searchBarDomLayout );
 
+	makeSearchBar();
+
 	document.dispatchEvent(new CustomEvent('quickMenuIframeLoaded'));
 
-	let sideBarOpenedOnSearchResults = await browser.runtime.sendMessage({action: 'sideBarOpenedOnSearchResults'});
+	let sideBarOpenedOnSearchResults = await sendMessage({action: 'sideBarOpenedOnSearchResults'});
 	if ( sideBarOpenedOnSearchResults ) focusSearchBar = false;
 
+	makeAddEngineBar();
+
+	setDraggable();
+	
 });
 
 document.addEventListener('quickMenuIframeLoaded', () => {
@@ -61,12 +66,12 @@ document.addEventListener('quickMenuIframeLoaded', () => {
 	if ( focusSearchBar ) sb.focus();
 
 	// trigger resize for sidebar. Resize triggers on load in the browser_action
-	resizeMenu();
+	resizeMenu({openFolder: true});
 	
 	// replace text with selection
 	(async () => {
-		let results = await browser.runtime.sendMessage({action: "getSelectedText"});
-		let text = results ? results.shift() : null;
+		let results = await sendMessage({action: "getSelectedText"});
+		let text = results || null;
 	
 		if ( text ) sb.set(text);
 
@@ -74,7 +79,6 @@ document.addEventListener('quickMenuIframeLoaded', () => {
 	})();
 
 	tileSlideInAnimation(.3, .15, .375);
-
 });
 
 function toolsHandler() {
@@ -153,6 +157,8 @@ function toolBarResize(o) {
 		});
 	}
 
+	if ( !o.more ) toolsBarMorify(userOptions.searchBarToolbarRows);
+
 	if ( window.innerHeight < document.documentElement.scrollHeight ) {
 
 		let sumHeight = getAllOtherHeights(true);
@@ -179,11 +185,14 @@ function unminifySideBar() {
 	sideBarResize();
 }
 
-async function sideBarResize(options) {
+async function sideBarResize(o) {
 	
-	options = options || {};
+	o = o || {};
 
 	if ( window == top ) return;
+
+	// prevent errors before qm loaded
+	if ( !qm.rootNode ) return;
 
 	// remove min-width for single columns
 	if (qm.singleColumn) qm.style.minWidth = null;
@@ -192,13 +201,14 @@ async function sideBarResize(options) {
 
 //	document.body.style.width = screen.width + "px";
 	document.body.width = null;
-	document.body.getBoundingClientRect();
-	document.body.style.width = document.body.scrollWidth + "px";
+	document.body.height = null;
+	//document.body.getBoundingClientRect();
+	document.body.style.width = Math.floor(document.body.getBoundingClientRect().width) + "px";
 
 	// simple resize when mini
 	if ( document.body.classList.contains('mini') ) {
 		return window.parent.postMessage({
-			action:"resizeSideBarIframe", 
+			action:"resizeIframe", 
 			size: {width: sbc.getBoundingClientRect().width, height: sbc.getBoundingClientRect().height + mb.getBoundingClientRect().height}, 
 			singleColumn: qm.singleColumn,
 			tileSize: qm.getTileSize()
@@ -208,11 +218,13 @@ async function sideBarResize(options) {
 	// throwing sidebar errors
 	if ( !qm ) return;
 
+	if ( !o.more ) toolsBarMorify(userOptions.sideBarToolbarRows);
+
 	let maxWindowHeight = screen.height;
 
 	let qm_height = qm.style.height;
 
-	let iframeHeight = options.iframeHeight || ( !docked ? userOptions.sideBar.height : maxWindowHeight );
+	let iframeHeight = o.iframeHeight || ( !docked ? userOptions.sideBar.height : maxWindowHeight );
 	
 	document.body.style.height = docked ? "100vh" : 'auto';//document.body.style.height;
 	
@@ -227,9 +239,9 @@ async function sideBarResize(options) {
 		
 		if ( docked ) return `calc(100% - ${allOtherElsHeight}px)`;
 
-		if ( options.suggestionsResize ) return qm_height;
+		if ( o.suggestionsResize ) return qm_height;
 				
-		// if ( options.more ) return qm.getBoundingClientRect().height + "px";
+		// if ( o.more ) return qm.getBoundingClientRect().height + "px";
 		
 		return Math.min(iframeHeight - allOtherElsHeight, qm.getBoundingClientRect().height) + "px";
 	}();
@@ -252,7 +264,7 @@ async function sideBarResize(options) {
 	if ( !qm.rootNode.parent && userOptions.sideBar.setMinWidth ) qm.setMinWidth();
 
 	window.parent.postMessage({
-		action:"resizeSideBarIframe", 
+		action:"resizeIframe", 
 		size: {width: qm.getBoundingClientRect().width, height: document.body.offsetHeight}, 
 		singleColumn: qm.singleColumn,
 		tileSize: qm.getTileSize()
@@ -281,52 +293,95 @@ function resizeMenu(o) {
 	sg.scrollTop = sgScrollTop;
 }
 
-function closeMenuRequest() {
+function closeMenuRequest(e) {
+
 	if ( window == top ) {
-		if ( userOptions.searchBarCloseAfterSearch ) window.close();
+		if ( 
+			userOptions.searchBarCloseAfterSearch ||
+			( userOptions.searchBarCloseAfterNewTab && e.openMethod && e.openMethod === 'openNewTab' )
+		) window.close();
 	} else if ( userOptions.sideBar.closeAfterSearch ) {
 		window.parent.postMessage({action: "closeSideBarRequest"}, "*");
 	}
 }
 
+// see if the url contains a search
+function checkForQuery() {
+	let params = new URLSearchParams(window.location.search);
+	
+	if (params.has('q')) {
+
+		let n = findNode(userOptions.nodeTree, n => n.id === userOptions.defaultEngine) || findNode(userOptions.nodeTree, n => n.id && n.type && n.type !== "folder")
+		let str = params.get('q');
+		sendMessage({
+			action: "search", 
+			info: {
+				menuItemId: n.id,
+				selectionText: str,
+				openMethod: "openCurrentTab"
+			}
+		});
+
+		return true;
+	}
+
+	return false;
+}
+
 async function makeAddEngineBar() {
 
-	let oses = await browser.runtime.sendMessage({action: "getOpenSearchLinks"});
+	// place at the end again after qm loads
+
+	let oses = await sendMessage({action: "getOpenSearchLinks"});
 
 	if ( !oses ) return;
 
-	oses.forEach( async ose => {
+	for ( ose of oses ) {
 
 		let div = document.createElement('div');
 		let img = new Image();
-		img.src = browser.runtime.getURL('icons/add.svg');
 		div.innerText = " ";
 		div.style.display = 'none';
 		div.insertBefore(img, div.firstChild);
-		div.title = browser.i18n.getMessage("AddCustomSearch");
+		div.title = i18n("AddCustomSearch");
 		aeb.appendChild(div);
 
-		let xml_se = await browser.runtime.sendMessage({action: "openSearchUrlToSearchEngine", url: ose.href}).then( details => {
-			return (!details) ? null : details.searchEngines[0];
-		});
+		let xml_se = await openSearchUrlToSearchEngine(ose.href).then( details => {
+		 	return (!details) ? null : details.searchEngines[0];
+		 });
 
-		if ( !xml_se || userOptions.searchEngines.find( _se => _se.title === xml_se.title) ) {
+		if ( !xml_se || findNode( userOptions.nodeTree, _se => _se.title === xml_se.title) ) {
 			return div.parentNode.removeChild(div);
-		} 
+		}
+
+		img.src = xml_se.icon || browser.runtime.getURL('icons/transparent.gif');
 
 		div.innerText = xml_se.title;
+
 		div.insertBefore(img, div.firstChild);
+
+		let osi = new Image();
+		osi.src = 'icons/opensearch.svg';
+		div.insertBefore(osi, div.firstChild);
+
 		div.style.display = null;
 
 		div.onclick = async() => {
-			return browser.runtime.sendMessage({action: "openCustomSearch", se: xml_se});
+			return sendMessage({action: "openCustomSearch", se: xml_se});
 		}
-	});
 
-	document.body.appendChild(aeb);
+		// has openSearch icon
+		(() => {
+			let img = new Image();
+			img.src = 'icons/opensearch.svg';
+			img.className = 'opensearchIcon';
+			let si = document.getElementById('searchIcon');
+			si.parentNode.insertBefore(img, si.nextSibling);
 
-	// place at the end again after qm loads
-	document.addEventListener('quickMenuIframeLoaded', e => document.body.appendChild(aeb), {once: true})
+		})();
+	}
+
+	resizeMenu();
 }
 
 window.addEventListener('message', e => {
@@ -357,7 +412,7 @@ window.addEventListener('message', e => {
 
 			// send size to parent window for sidebar widget
 			window.parent.postMessage({
-				action:"resizeSideBarIframe", 
+				action:"resizeIframe", 
 				size: {width: rect_qm.width, height: rect.height}, 
 				tileSize: qm.getTileSize(), 
 				singleColumn: qm.singleColumn
@@ -367,6 +422,10 @@ window.addEventListener('message', e => {
 
 		case "minifySideBar":
 			minifySideBar();
+			break;
+
+		case "resizeIframe": // this case works because window == window.parent for the toolbar menu
+			toolBarResize();
 			break;
 	}
 });
@@ -395,3 +454,11 @@ document.addEventListener('keydown', e => {
 			window.parent.postMessage({action: "minimizeSideBarRequest"}, "*");
 	}
 });
+
+// prevent page clicks when menu is open
+if ( window == top ) {
+	window.addEventListener('load', e => sendMessage({action:"disablePageClicks"}));
+	window.addEventListener('unload', e => sendMessage({action:"enablePageClicks"}));
+}
+
+Shortcut.addShortcutListener();

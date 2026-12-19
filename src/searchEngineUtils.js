@@ -34,13 +34,19 @@ function searchJsonObjectToArray(engines) {
 		if (params.length > 0 && method.toUpperCase() === "GET")
 			template += ( (template.match(/[=&\?]$/)) ? "" : "?" ) + nameValueArrayToParamString(url.params);
 
+
+		let icon = null;
+		// updated mozlz4 object
+		if ( engine._iconMapObj ) {
+			icon = engine._iconMapObj["32"] || engine._iconMapObj["16"] || null;
+		}
+
 		// push object to array for storage.local
 		searchEngines.push({
 			"searchForm": engine.__searchForm || "", 
-			"icon_url": engine._iconURL,
+			"icon": icon || engine._iconURL || null,
 			"title": engine._name,
 			"order": engine._metaData.order, 
-			"icon_base64String": "", 
 			"method": method || "GET", 
 			"params": params, 
 			"template": template, 
@@ -62,6 +68,11 @@ function searchJsonObjectToArray(engines) {
 
 
 function imageToBase64(image, maxSize) {
+
+	// return svg as-is
+	if (image.src.startsWith("data:image/svg+xml")) return image.src;
+
+	if (image.src.toLowerCase().endsWith("svg")) return image.src;
 	
 	function isCanvasBlank(canvas) {
 		var blank = document.createElement('canvas');
@@ -112,49 +123,12 @@ function imageToBase64(image, maxSize) {
 }
 
 function createCustomIcon(options) {
-	// https://www.scriptol.com/html5/canvas/rounded-rectangle.php
-	function roundRect(x, y, w, h, radius) {
-		var r = x + w;
-		var b = y + h;
-		ctx.beginPath();
-		ctx.strokeStyle="green";
-		ctx.lineWidth="4";
-		ctx.moveTo(x+radius, y);
-		ctx.lineTo(r-radius, y);
-		ctx.quadraticCurveTo(r, y, r, y+radius);
-		ctx.lineTo(r, y+h-radius);
-		ctx.quadraticCurveTo(r, b, r-radius, b);
-		ctx.lineTo(x+radius, b);
-		ctx.quadraticCurveTo(x, b, x, b-radius);
-		ctx.lineTo(x, y+radius);
-		ctx.quadraticCurveTo(x, y, x+radius, y);
-		ctx.closePath();
-		ctx.fill();
-	}
+	let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 24 24">
+    <rect x="1" y="1" width="21" height="21" rx="2" ry="2" fill="${options.backgroundColor || '#6ec179'}" stroke="${options.textColor || '#FFFFFF'}" stroke-linecap="round" stroke-linejoin="round" stroke-width="1"/>
+	<text x="50%" y="16" class="text" text-anchor="middle" fill="${options.textColor || '#FFFFFF'}" style="font-family: ${options.fontFamily || 'Georgia'};font-size:${options.fontSize || '12px'}">${options.text || ""}</text>
+	</svg>`;
 
-	var c = document.createElement('canvas');
-	var ctx = c.getContext('2d');
-	ctx.canvas.width = options.width || userOptions.cacheIconsMaxSize || 32;
-	ctx.canvas.height = options.height || userOptions.cacheIconsMaxSize || 32;
-	ctx.fillStyle = options.backgroundColor || '#6ec179';
-	//ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-	roundRect(0, 0, ctx.canvas.width, ctx.canvas.height, ctx.canvas.width / 3);
-
-	if ( options.image ) {
-		
-		let img = new Image();
-		img.src = options.image;
-		
-		ctx.drawImage(img, 0, 0, ctx.canvas.width, ctx.canvas.height);
-	}
-
-	ctx.font = (options.fontSize || ctx.canvas.height *.8 + "px") + " " + (options.fontFamily || "Georgia");
-	ctx.textAlign = 'center';
-	ctx.textBaseline="middle"; 
-	ctx.fillStyle = options.textColor || "#FFFFFF";
-	ctx.fillText(options.text || "",ctx.canvas.width/2,ctx.canvas.height/2);
-	
-	return c.toDataURL();
+	return 'data:image/svg+xml;base64,' + btoa(svg);
 }
 
 async function promptForImage() {
@@ -179,6 +153,7 @@ async function promptForImage() {
 }
 
 function loadRemoteIcon(options) {
+
 	
 	return new Promise( (resolve,reject) => {
 	
@@ -195,47 +170,53 @@ function loadRemoteIcon(options) {
 		// when favicons fail, construct a simple image using canvas
 	
 		var icons = [];
-		for (let se of searchEngines) {		
-			var img = new Image();
-			img.favicon_urls = [];		
-			img.favicon_monogram = se.title.charAt(0).toUpperCase();
-			var url = "";
+		for (let se of searchEngines) {
+
+			// chrome no longer supports Image() constructor in workers
 			try {
-				url = new URL(se.template || se.searchForm || window.location.href);
-			} catch ( err ) {}
-			// security policy may mean only the favicon may be converted by canvas
-			img.favicon_urls = [
-				url.origin + "/favicon.ico",
-				"https://plus.google.com/_/favicon?domain=" + url.hostname,				
-			];
+				var img = new Image();
+				img.favicon_urls = [];		
+				img.favicon_monogram = se.title.charAt(0).toUpperCase();
+				var url = "";
+				try {
+					url = new URL(se.template || se.searchForm || window.location.href);
+				} catch ( err ) {}
+				// security policy may mean only the favicon may be converted by canvas
+				img.favicon_urls = [
+					url.origin + "/favicon.ico",
+					"https://plus.google.com/_/favicon?domain=" + url.hostname,				
+				];
 
-			if (se.icon_url.startsWith("resource") || se.icon_url == "") 
-				img.src = img.favicon_urls.shift();
-			else 
-				img.src = se.icon_url;
+				if (se.icon && se.icon.startsWith("resource") || se.icon == "") 
+					img.src = img.favicon_urls.shift();
+				else 
+					img.src = se.icon;
 
-			img.onload = function() {
-				this.base64String = imageToBase64(this, userOptions.cacheIconsMaxSize);
+				img.onload = function() {
+					this.base64String = imageToBase64(this, userOptions.cacheIconsMaxSize);
+					
+					// image was loaded but canvas was tainted
+					if (!this.base64String) {
+						img.src = browser.runtime.getURL("icons/search.svg");
+						this.onerror();
+					}
+				};
 				
-				// image was loaded but canvas was tainted
-				if (!this.base64String) {
-					img.src = browser.runtime.getURL("icons/search.svg");
-					this.onerror();
-				}
-			};
-			
-			img.onerror = function() {			
-				if (this.favicon_urls.length !== 0) {
-					console.log("Failed getting favicon at " + this.src);
-					this.src = this.favicon_urls.shift();
-					console.log("Trying favicon at " + this.src);
-				}
-				else {
-					this.base64String = createCustomIcon({text: this.favicon_monogram});
-					this.failed = true;
-				}
-			};
-			icons.push(img);
+				img.onerror = function() {			
+					if (this.favicon_urls.length !== 0) {
+						console.log("Failed getting favicon at " + this.src);
+						this.src = this.favicon_urls.shift();
+						console.log("Trying favicon at " + this.src);
+					}
+					else {
+						this.base64String = createCustomIcon({text: this.favicon_monogram});
+						this.failed = true;
+					}
+				};
+				icons.push(img);
+			} catch (error) {
+				console.log(error);
+			}
 		}
 		
 		var remoteIconsInterval = setInterval(function() {
@@ -258,7 +239,7 @@ function loadRemoteIcon(options) {
 			var counter = 0;
 			for (let i=0;i<icons.length;i++) {
 				if (typeof icons[i].base64String !== 'undefined') {
-					searchEngines[i].icon_base64String = icons[i].base64String;
+					searchEngines[i].iconCache = icons[i].base64String;
 					counter++;
 				}
 			}
@@ -268,7 +249,7 @@ function loadRemoteIcon(options) {
 				
 				for (let i=0;i<icons.length;i++) {
 					if (typeof icons[i].base64String === 'undefined')
-						searchEngines[i].icon_base64String = createCustomIcon({text: icons[i].favicon_monogram});
+						searchEngines[i].iconCache = createCustomIcon({text: icons[i].favicon_monogram});
 				}
 				onComplete();
 			}
@@ -282,6 +263,175 @@ function loadRemoteIcon(options) {
 
 }
 
-function gen() {
-	return (Date.now().toString(36) + Math.random().toString(36).substr(2, 5)).toUpperCase();
+function readOpenSearchUrl(url) {
+	return new Promise( async (resolve, reject) => {
+		
+		let t = setTimeout(() => {
+			console.error('Error fetching ' + url + " This may be due to Content Security Policy https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP");
+			
+			reject(false);
+		}, 2000);
+		
+		let resp = await fetch(url);
+		let text = await resp.text();
+
+		if ( typeof DOMParser === 'undefined' ) {
+			clearTimeout(t);
+			console.error('DOMParser not supported');
+
+			return reject('DOMParser not supported');
+		}
+		
+		let parsed = new DOMParser().parseFromString(text, 'application/xml');
+
+		if (parsed.documentElement.nodeName=="parsererror") {
+			console.log('xml parse error');
+			clearTimeout(t);
+			resolve(false);
+		}
+
+		clearTimeout(t);
+		resolve(parsed);
+	});
 }
+
+function openSearchXMLToSearchEngine(xml) {
+		
+	let se = {};
+
+	let shortname = xml.documentElement.querySelector("ShortName");
+	if (shortname) se.title = shortname.textContent;
+	else return Promise.reject();
+	
+	let description = xml.documentElement.querySelector("Description");
+	if (description) se.description = description.textContent;
+	else return Promise.reject();
+	
+	let inputencoding = xml.documentElement.querySelector("InputEncoding");
+	if (inputencoding) se.queryCharset = inputencoding.textContent.toUpperCase();
+	
+	let url = xml.documentElement.querySelector("Url[template]");
+	if (!url) return Promise.reject();
+	
+	let template = url.getAttribute('template');
+	if (template) se.template = template;
+	
+	let searchform = xml.documentElement.querySelector("moz\\:SearchForm");
+	if (searchform) se.searchForm = searchform.textContent;
+	else if (template) se.searchForm = new URL(template).origin;
+	
+	let image = xml.documentElement.querySelector("Image");
+	if (image) se.icon = image.textContent;
+	else se.icon = new URL(template).origin + '/favicon.ico';
+	
+	let method = url.getAttribute('method');
+	if (method) se.method = method.toUpperCase() || "GET";
+
+	let params = [];
+	for (let param of url.getElementsByTagName('Param')) {
+		params.push({name: param.getAttribute('name'), value: param.getAttribute('value')})
+	}
+	se.params = params;
+	
+	if (se.params.length > 0 && se.method === "GET") {
+		se.template = se.template + ( (se.template.match(/[=&\?]$/)) ? "" : "?" ) + nameValueArrayToParamString(se.params);
+	}
+	
+	se.id = gen();
+
+	return loadRemoteIcon({
+		searchEngines: [se],
+		timeout:5000
+	});
+
+}
+
+function openSearchUrlToSearchEngine(url) {
+	return readOpenSearchUrl(url).then( xml => {
+		if ( !xml ) return false;
+		
+		return openSearchXMLToSearchEngine(xml);
+	});
+}
+
+function findIcons(o) {
+
+	o.service = o.service || "iconfinder";
+
+	const finder = _o => {
+		if ( !_o.url ) return console.error("findIcons: no url");
+		if ( !_o.selector ) return console.error("findIcons: no selector");
+
+		return browser.tabs.create({
+				url: _o.url,
+				active:false
+			}).then(async tab => {
+				await new Promise(r => setTimeout(r, 3000));
+
+				let urls = await _executeScript({
+					func: (selector) => [...document.querySelectorAll(selector)].map(img => img.src),
+					tabId: tab.id,
+					args: [_o.selector]
+				});
+
+				browser.tabs.remove(tab.id);
+				return urls;
+			});
+	}
+
+	if ( faviconServices[o.service] === undefined ) 
+		return Promise.reject("Invalid service: " + o.service);
+	else 
+		return finder(faviconServices[o.service](o.query));
+
+}
+
+function getMonogramIcons(str, count=10) {
+
+	let fonts = "Arial,Verdana,Helvetica,Tahoma,Trebuchet MS,Times New Roman,Georgia,Garamond,Courier New,Brush Script MT".split(",");
+
+	let _urls = [];
+	let palette = palettes.map(p => p.color).join("-");
+	let colors = palette.split('-');
+
+	let randomColors = [];
+	for ( let i=0;i<count;i++) {
+		randomColors.push(colors.splice([Math.floor(Math.random()*colors.length)],1));
+	}
+
+	randomColors.forEach( c => {
+		_urls.push(createCustomIcon({
+			text: str.charAt(0).toUpperCase(), 
+			backgroundColor: '#' + c,
+			fontFamily: fonts[Math.floor(Math.random()*fonts.length)]
+		}));
+	});
+
+	return _urls;
+}
+
+const faviconServices = {
+		"flaticon": s => {
+			return {
+				name: "FlatIcon",
+				url: "https://www.flaticon.com/search?word=" + s?.toLowerCase(),
+				selector: ".icon--holder IMG"
+			}
+		},
+
+		"magnific": s => {
+			return {
+				name: "Magnific",
+				url: "https://www.magnific.com/search?format=search&iconType=standard&last_filter=query&last_value=house&type=icon&query=" + s?.toLowerCase(),
+				selector: "FIGURE IMG"
+			}
+		},
+
+		"icons8": s => {
+			return {
+				name: "icons8",
+				url: "https://icons8.com/icons/set/" + s?.toLowerCase(),
+				selector: "img[data-image-id]"
+			}
+		}
+	}

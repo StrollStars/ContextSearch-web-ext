@@ -1,13 +1,14 @@
 const themes = [
 	{ name: "lite", path: "/styles/lite.css"},
-	{ name: "dark", path: "/styles/dark.css"},
+	{ name: "dark", path: "/styles/dark.css", requires: ["/styles/lite.css"]},
 	// { name: "sunset", path: "/styles/sunset.css"},
 	// { name: "blue", path: "/styles/blue.css"},
 	{ name: "modern", path: "/styles/modern.css"},
 	{ name: "modern dark", path: "/styles/modern-dark.css", requires: ["/styles/modern.css"]},
 	{ name: "modern purple", path: "/styles/modern-purple.css", requires: ["/styles/modern.css"]},
 	{ name: "modern sunset", path: "/styles/modern-sunset.css", requires: ["/styles/modern.css"]},
-	{ name: "modern glass", path: "/styles/modern-glass.css", requires: ["/styles/modern.css"]}
+	{ name: "modern glass", path: "/styles/modern-glass.css", requires: ["/styles/modern.css"]},
+	{ name: "tron (blue)", path: "/styles/tron-blue.css", requires: ["/styles/modern.css"]}
 ];
 
 function addStylesheet(href) {
@@ -27,7 +28,14 @@ function addStylesheet(href) {
 }
 
 async function setTheme(theme) {
-	theme = theme || themes.find( t => t.name === userOptions.quickMenuTheme ) || themes[0];
+
+	let themeName = userOptions.quickMenuTheme;
+
+	if ( userOptions.autoTheme ) {
+		themeName = await isDarkMode() ? userOptions.autoThemeDark : userOptions.autoThemeLite;
+	}
+
+	theme = theme || themes.find( t => t.name === themeName ) || themes[0];
 
 	if ( theme.requires ) {
 		for ( let l of theme.requires ) {
@@ -38,6 +46,21 @@ async function setTheme(theme) {
 
 	let link = await addStylesheet(theme.path);
 	link.className = "theme";
+
+	// update the shadow DOM styles
+	let styles = "";
+	for (const styleSheet of document.styleSheets) {
+		for (const rule of styleSheet.cssRules) {
+			if (rule.selectorText.match(/[#|\.]CS_/g) ) {
+				styles+=rule.cssText + "\n";
+			}
+		}
+	}
+
+	sendMessage({
+		action: "setThemeStyles",
+		css: styles
+	});
 
 	return link;
 }
@@ -77,11 +100,14 @@ async function changeTheme(i) {
 
 	await setTheme(theme);
 
-	runAtTransitionEnd(document.body, ["width", "height"], () => {
-		resizeMenu();
-	}, 150);
+	resizeMenu({openFolder:true});
 
-	userOptions.quickMenuTheme = theme.name;
+	if ( userOptions.autoTheme ) {
+		if ( await isDarkMode() ) userOptions.autoThemeDark = theme.name;
+		else userOptions.autoThemeLite = theme.name;
+	} else {
+		userOptions.quickMenuTheme = theme.name;
+	}
 
 	saveUserOptions();
 }

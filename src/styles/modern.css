@@ -13,6 +13,14 @@
 	--group-label-color: #555;
 }
 
+#CS_quickMenuIframe, .CS_quickMenuIframe {
+	border-radius:10px;
+}
+
+body[data-menu="quickmenu"] {
+    border-radius:10px;
+}
+
 #quickMenuElement {
 	/*padding:6px;*/
 }
@@ -57,7 +65,8 @@
 }
 
 .tile.singleColumn[data-type="folder"] {
-	background-color:#fff3;
+	background-color:var(--group-color, var(--folder-color));
+	color: var(--group-color-text, inherit);
 }
 
 .tile.singleColumn[data-type="folder"]:hover {
@@ -95,6 +104,6 @@
 	--tools-color: unset;
 }
 
-.tile[data-type="more"]:not(.singleColumn), .tile[data-type="less"]:not(.singleColumn) {
+#quickMenuElement .tile[data-type="more"]:not(.singleColumn), #quickMenuElement .tile[data-type="less"]:not(.singleColumn) {
     --tools-color: #777;
 }

@@ -7,8 +7,11 @@ function getDefaultNodes() {
 	if ( userOptions.omniboxDefaultToLastUsedEngine && userOptions.omniboxLastUsedIds.length ) {
 		let nodes = findNodes(userOptions.nodeTree, n => userOptions.omniboxLastUsedIds.includes(n.id));
 		return [...new Set(nodes)];
-	} else
-		return [findNode(userOptions.nodeTree, n => n.hotkey || n.keyword)];
+	} else {
+		// return the default engine or first node with a hotkey or keyword
+		let node = findNode(userOptions.nodeTree, n => n.id === userOptions.defaultEngine);
+		return [node] || [findNode(userOptions.nodeTree, n => n.hotkey || n.keyword)];
+	}
 }
 
 function getNodesFromHotkeys(hotkeys) {
@@ -20,7 +23,8 @@ function getNodesFromHotkeys(hotkeys) {
 	if ( keywordNode ) return [keywordNode];
 
 	hotkeys.forEach( k => {
-		let node = findNode(userOptions.nodeTree, n => k.toLowerCase() == String.fromCharCode(n.hotkey).toLowerCase());
+		//let node = findNode(userOptions.nodeTree, n => k.toLowerCase() == String.fromCharCode(n.hotkey).toLowerCase());
+		let node = findNode(userOptions.nodeTree, n => k.toLowerCase() == Shortcut.getHotkeyCharFromNode(n));
 		if ( node ) nodes.push(node);
 	});
 	
@@ -36,10 +40,10 @@ function parseOmniboxInput(input) {
 	let full_match = /(\w+)\s+(.*)/.exec(input);
 	
 	if ( full_match ) 
-		return { hotkeys: full_match[1].split(''), searchTerms: full_match[2] };
+		return { hotkeys: [... new Set(full_match[1].split(''))], searchTerms: full_match[2] };
 	
 	if ( partial_match ) 
-		return { searchTerms: partial_match[1]}
+		return { searchTerms: partial_match[1], hotkeys: "" };
 	
 	return null;	
 }
@@ -48,11 +52,11 @@ browser.omnibox.onInputChanged.addListener((text, suggest) => {
 
 	let input = parseOmniboxInput(text);
 	
-	if ( !input ) return;
-	
-	let nodes = getNodesFromHotkeys(input.hotkeys);
+	let parsedNodes = getNodesFromHotkeys(input.hotkeys);
 
-	let defaultDescriptions = nodes.map( n => n.title );
+	let nodes = findNodes(userOptions.nodeTree, n => n.hotkey || n.keyword );
+
+	let defaultDescriptions = parsedNodes.map( n => n.title );
 
 	browser.omnibox.setDefaultSuggestion({
 		description: defaultDescriptions.join(" | ")
@@ -60,22 +64,30 @@ browser.omnibox.onInputChanged.addListener((text, suggest) => {
 
 	let suggestions = [];
 
-	nodes.forEach(n => {
+	[...new Set(parsedNodes.concat(nodes))].forEach(n => {
+
+		// filter modifier hotkeys
+		let hk = Shortcut.getHotkeyCharFromNode(n);
+		if (!n.keyword && !hk) return;
+
 		suggestions.push({
-			content: (n.keyword || String.fromCharCode(n.hotkey).toLowerCase() ) + " " + input.searchTerms,
+			//content: (n.keyword || String.fromCharCode(n.hotkey).toLowerCase() ) + " " + input.searchTerms,
+			content: (n.keyword || hk) + " " + input.searchTerms,
 			description: n.title
 		});
 	});
 
 	suggest(suggestions);
+
 });
 
 browser.omnibox.onInputEntered.addListener( async(text, disposition) => {
 
 	let input = parseOmniboxInput(text);
 
-	if ( userOptions.omniboxPseudoDisabled )
-		input.searchTerms = 'cs ' + input.searchTerms;
+	// was prepending 'cs' to chrome searches
+	// if ( userOptions.omniboxPseudoDisabled )
+	// 	input.searchTerms = 'cs ' + input.searchTerms;
 
 	if ( !input ) return;
 	

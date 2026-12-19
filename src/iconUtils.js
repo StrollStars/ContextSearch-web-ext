@@ -1,22 +1,20 @@
 function uncacheIcons() {
 
-	for ( let se of userOptions.searchEngines ) {
+	for ( let se of findNodes(userOptions.nodeTree, n => n.iconCache) ) {
 
-		let hasDataURI = se.icon_base64String.startsWith('data:');
-		let isDataURI = se.icon_url.startsWith("data:");
-		let hasURL = se.icon_url.startsWith("http");
-
-		if ( !se.icon_base64String) continue;
+		let hasDataURI = se.iconCache.startsWith('data:');
+		let isDataURI = se.icon.startsWith("data:");
+		let hasURL = se.icon.startsWith("http");
 
 		if ( hasURL && hasDataURI) {
 			console.log(se.title + " cache will be cleared");
-			se.icon_base64String = "";
+			se.iconCache = "";
 			continue;
 		}
 
 		if ( hasDataURI && isDataURI && hasDataURI == isDataURI ) {
 			console.log(se.title + " duplicate data URIs. Removing cache");
-			se.icon_base64String = "";
+			se.iconCache = "";
 			continue;
 		}
 
@@ -25,82 +23,169 @@ function uncacheIcons() {
 	}
 }
 
-function cacheIcons() {
-	var result = {
-		count:0,
-		last_message:"",
-		bad: [],
-		total: userOptions.searchEngines.length,
-		oncomplete: function() {},
-		cache: cache
-	};
+class IconCacher {
+    constructor(tree, options = {}) {
+        this.tree = tree;
 
-	function onError(se, reason) {
-		result.bad.push({ engine: se, error: reason });
-		result.count++;
-	}
+        this.maxTimeout = options.maxTimeout ?? 10000;
+        this.iconSize = options.iconSize ?? 32;
 
-	function cache() {
+        this.nodes = findNodes(tree, node => node.icon);
 
-		for (let se of userOptions.searchEngines) {
-			let hasDataURI = se.icon_base64String.startsWith('data:');
-			let isDataURI = se.icon_url.startsWith("data:");
-			let hasURL = se.icon_url.startsWith("http");
+        this.total = this.nodes.length;
+        this.count = 0;
+        this.success = 0;
+        this.failed = 0;
 
-			// if ( isDataURI ) {
-			// 	onError(se, "DATA_URI");
-			// 	continue;
-			// }
+        this.lastMessage = "";
+        this.bad = [];
 
-			if ( !se.icon_url ) {
-				onError(se, "NO_URL");
-				continue;
-			}
-			let img = new Image();
+        this.oncomplete = options.oncomplete ?? (() => {});
 
-			let timeout = setTimeout(() => {
-				img.src = null;
-				onError(se, "TIMEOUT");
-			},10000);
+        this._completed = false;
+    }
 
-			img.onload = async function() {
+    /**
+     * Start caching all icons.
+     *
+     * @returns {Promise<IconCacher>}
+     */
+    async cache() {
+        if (this.total === 0) {
+            this._complete();
+            return this;
+        }
 
-				if ( isDataURI && ( img.naturalHeight <= userOptions.cacheIconsMaxSize && img.naturalWidth <= userOptions.cacheIconsMaxSize)) {
-					clearTimeout(timeout);
-					result.last_message = se.title;
-					result.count++;
-					onloadend();
-					return;
-				}
-				let data = await imageToBase64(img, userOptions.cacheIconsMaxSize); 
+        await Promise.all(
+            this.nodes.map(node => this._cacheIcon(node))
+        );
 
-				if ( data != "" ) {
-					se.icon_base64String = data;
-					result.last_message = se.title;
-					result.count++;
-				}
-				else onError(se, "BAD_ENCODE");
+        this._complete();
 
-				clearTimeout(timeout);
-				onloadend();
-			}
+        return this;
+    }
 
-			img.onerror = function() {
-				onError(se, "LOAD_ERROR");
-				clearTimeout(timeout);
-				onloadend();
-			}
+    /**
+     * Cache a single icon.
+     */
+    _cacheIcon(node) {
+        return new Promise(resolve => {
+            const img = new Image();
 
-			let onloadend = function() {
-				if ( result.count >= result.total )
-					result.oncomplete();
-			}
+            let finished = false;
 
-			img.src = se.icon_url;
-		}
-	}
+            const finish = (success, error = null) => {
+                // Prevent timeout/load/error from completing the same
+                // node more than once.
+                if (finished) {
+                    return;
+                }
 
-	return result;
+                finished = true;
+
+                clearTimeout(timeout);
+
+                if (success) {
+                    this.success++;
+                    this.lastMessage = node.title ?? "";
+                } else {
+                    this.failed++;
+
+                    this.bad.push({
+                        engine: node,
+                        error
+                    });
+                }
+
+                this.count++;
+
+                resolve();
+            };
+
+            const timeout = setTimeout(() => {
+                // Cancel the request.
+                img.onload = null;
+                img.onerror = null;
+                img.src = "";
+
+                finish(false, "TIMEOUT");
+            }, this.maxTimeout);
+
+            img.onload = async () => {
+                try {
+                    const isDataURI = node.icon.startsWith("data:");
+
+                    // Small data URIs can be used directly.
+                    if (
+                        isDataURI &&
+                        img.naturalWidth <= this.iconSize &&
+                        img.naturalHeight <= this.iconSize
+                    ) {
+                        finish(true);
+                        return;
+                    }
+
+                    const data = await imageToBase64(
+                        img,
+                        this.iconSize
+                    );
+
+                    if (data) {
+                        node.iconCache = data;
+                        finish(true);
+                    } else {
+                        finish(false, "BAD_ENCODE");
+                    }
+                } catch (error) {
+                    finish(false, error?.message ?? "ENCODE_ERROR");
+                }
+            };
+
+            img.onerror = () => {
+                finish(false, "LOAD_ERROR");
+            };
+
+            img.src = node.icon;
+        });
+    }
+
+    /**
+     * Called once after every icon has finished.
+     */
+    _complete() {
+        if (this._completed) {
+            return;
+        }
+
+        this._completed = true;
+        this.oncomplete(this);
+    }
+
+    /**
+     * Reset state so the cache can be run again.
+     */
+    reset() {
+        this.count = 0;
+        this.success = 0;
+        this.failed = 0;
+
+        this.lastMessage = "";
+        this.bad = [];
+
+        this._completed = false;
+
+        return this;
+    }
+}
+
+
+function getHeaderFavicons() {
+	var hrefs = [];
+	document.querySelectorAll('link[rel^="apple-touch-icon"]').forEach( l => hrefs.push(l.href));
+	document.querySelectorAll('link[rel="shortcut icon"]').forEach( l => hrefs.push(l.href));
+	document.querySelectorAll('link[rel="icon"]').forEach( l => hrefs.push(l.href));
+	//document.querySelectorAll('meta[property="og:image"]').forEach( m => hrefs.push(m.content));
+	return hrefs;
 }
 
 async function findFavicons(url) {
@@ -120,198 +205,24 @@ async function findFavicons(url) {
 		// chrome requires a delay
 		await new Promise(r => setTimeout(r, 500));
 
-		let promise3 = browser.tabs.executeScript(tab.id, {
-			code: `
-			    var hrefs = [];
-				document.querySelectorAll('link[rel="icon"],link[rel="shortcut icon"],link[rel^="apple-touch-icon"]').forEach( l => hrefs.push(l.href));
-				document.querySelectorAll('meta[property="og:image"]').forEach( m => hrefs.push(m.content));
-				hrefs;
-			`
-		});
+		const promise3 = _executeScript({
+			func: getHeaderFavicons,
+			tabId: tab.id
+		})
 
 		let promise4 = new Promise(resolve => setTimeout(resolve,5000));
 
 		hrefs = await Promise.race([promise3, promise4]);
 
-		hrefs = hrefs.shift();
-
 		try {
 			let _url = new URL(url);
 			hrefs.unshift(_url.origin + "/favicon.ico");
-		} catch(error) {
-		};
+		} catch(error) {}
 
 	} catch (error) {
 		console.log(error);
 	} finally {
 		if ( tab ) browser.tabs.remove(tab.id);
 		return hrefs || [];
-	}
-}
-
-// options.html
-function addFavIconFinderListener(finder) {
-	finder.onclick = async function(e) {
-
-		let overdiv = document.createElement('div');
-		overdiv.className = 'overDiv';
-		document.body.appendChild(overdiv);
-
-		let spinner = new Image();
-		spinner.src = 'icons/spinner.svg';
-		spinner.style = 'height:64px;width:64px;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:10000';
-		overdiv.appendChild(spinner);
-
-		let form = finder.closest("form");
-		form.parentNode.classList.add('blur');
-
-		let url;
-		let urls = [];
-		try {
-			url = new URL(form.searchform.value || form.template.value);
-			urls = await findFavicons(url.origin);
-
-			// include the current icon URI in the picker
-			if ( form.iconURL.value && !urls.includes(form.iconURL.value))
-				urls.push(form.iconURL.value);
-
-		} catch( error ) {
-			console.log("error fetching favicons");
-		}
-
-		if ( form.node && form.node.type === 'oneClickSearchEngine' ) {
-			let defaultIcon = await browser.runtime.sendMessage({action: "getFirefoxSearchEngineByName", name: form.node.title}).then( en => en.favIconUrl);
-			if ( defaultIcon ) urls.push( defaultIcon );
-		}
-
-		function getCustomIconUrls() {
-
-			let fonts = "Arial,Verdana,Helvetica,Tahoma,Trebuchet MS,Times New Roman,Georgia,Garamond,Courier New,Brush Script MT".split(",");
-
-			let _urls = [];
-			let palette = palettes.map(p => p.color).join("-");
-			let colors = palette.split('-');
-
-			let randomColors = [];
-			for ( let i=0;i<10;i++) {
-				randomColors.push(colors.splice([Math.floor(Math.random()*colors.length)],1));
-			}
-
-			randomColors.forEach( c => {
-				_urls.push(createCustomIcon({
-					text: form.node.title.charAt(0).toUpperCase(), 
-					backgroundColor: '#' + c,
-					fontFamily: fonts[Math.floor(Math.random()*fonts.length)]
-				}));
-			});
-
-			return _urls;
-		}
-
-		spinner.parentNode.removeChild(spinner);
-
-		let div = document.createElement('div');
-		div.id = "faviconPickerContainer";
-		overdiv.style.opacity = 0;
-		overdiv.appendChild(div);
-
-		overdiv.offsetWidth;
-		overdiv.style.opacity = 1;
-
-		function makeFaviconPickerBoxes(urls) {
-
-			// clear old icons
-			div.querySelectorAll('.faviconPickerBox').forEach( f => f.parentNode.removeChild(f));
-
-			urls = [...new Set(urls)];
-			urls.forEach( _url => {
-
-				let box = document.createElement('div');
-				box.className = "faviconPickerBox";
-
-				if ( urls.length > 15 ) box.classList.add("small");
-
-				let img = new Image();
-
-				img.onload = function() {
-					let label = box.querySelector('div') || document.createElement('div');
-					label.innerText = this.naturalWidth + " x " + this.naturalHeight;
-					box.appendChild(label);
-
-					if ( _url === form.iconURL.value ) {
-						let currentLabel = document.createElement('div');
-						box.classList.add('current');
-					}
-				}
-
-				img.onerror = function() {
-					box.parentNode.removeChild(box);
-					if ( !div.querySelector('.faviconPickerBox') )
-						makeFaviconPickerBoxes(getCustomIconUrls());
-				}
-
-				img.src = _url;
-
-				box.appendChild(img);
-				div.appendChild(box);
-
-				box.onclick = function() {
-				
-					// don't use loading progress images
-					if ( img.src === browser.runtime.getURL('icons/spinner.svg')) return;
-
-					form.iconURL.value = img.src;
-					// update the favicon when the user picks an icon
-					form.iconURL.dispatchEvent(new Event('change'));
-					form.save.click();
-				}
-			});
-		}
-
-		close = e => {
-			overdiv.style.opacity = 0;
-			form.parentNode.classList.remove('blur');
-			runAtTransitionEnd(overdiv, "opacity", () => {
-				overdiv.innerHTML = null;
-				overdiv.parentNode.removeChild(overdiv);
-			});
-		}
-
-		overdiv.onclick = close;
-
-		if ( !urls.length ) urls = getCustomIconUrls();
-
-		function showMoreButton() {
-			let more = document.createElement('div');
-			more.innerText = browser.i18n.getMessage('searchIconFinder');
-			more.style = "position:absolute;bottom:0;right:10px;cursor:pointer;user-select:none"
-			div.appendChild(more);
-
-			more.addEventListener('click', async e => {
-				more.style.display = 'none';
-				e.stopPropagation();
-				makeFaviconPickerBoxes([browser.runtime.getURL('icons/spinner.svg')]);
-
-				let searchTerms = ( form.shortName ) ? form.shortName.value.trim() : form.node.title;
-
-				let iconUrls = [];
-
-				while ( !iconUrls.length ) {
-					searchTerms = window.prompt(browser.i18n.getMessage("RefineSearch"), searchTerms);
-
-					if ( !searchTerms ) { // prompt is cancelled, use generated
-						makeFaviconPickerBoxes(getCustomIconUrls());
-						break;
-					}
-
-					iconUrls = await browser.runtime.sendMessage({action:"getIconsFromIconFinder", searchTerms:searchTerms});
-				}	
-
-				makeFaviconPickerBoxes(iconUrls);			
-			});
-		}
-
-		makeFaviconPickerBoxes(urls);
-		showMoreButton();
 	}
 }

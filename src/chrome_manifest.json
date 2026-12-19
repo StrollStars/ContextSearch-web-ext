@@ -1,31 +1,18 @@
 {
-	"manifest_version": 2,
+	"manifest_version": 3,
 	"name": "ContextSearch web-ext",
 	"description": "__MSG_extensionDescription__",
-	"version": "1.44.2",
+	"version": "1.48.5.7",
 	"homepage_url": "https://github.com/ssborbis/ContextSearch-web-ext",
 	"default_locale": "en",
+	"browser_specific_settings": {
+		"gecko": {
+			"id": "{5dd73bb9-e728-4d1e-990b-c77d8e03670f}",
+			"strict_min_version": "58.0"
+		}
+	},
 	"background": {
-		"scripts": [
-			"lib/browser-polyfill.min.js",
-			"lib/crossbrowser.js",
-			"opensearch.js",
-			"lib/encoding-indexes.js",
-			"lib/encoding.min.js",
-			"defaultEngines.js",
-			"bookmarks.js",
-			"defaultUserOptions.js",
-			"contexts.js",
-			"contextMenu.js",
-			"searchActions.js",
-			"nodes.js",
-			"omnibox.js",
-			"searchEngineUtils.js",
-			"mozlz4.js",
-			"keyTable.js",
-			"utils.js",
-			"background.js"
-		]
+		"service_worker": "background.js"
 	},
 	"content_scripts": [
 		{
@@ -34,10 +21,11 @@
 			],
 			"js": [
 				"lib/browser-polyfill.min.js",
-				"lib/crossbrowser.js",
 				"init_content.js"
 			],
-			"all_frames": true
+			"all_frames": true,
+			"run_at": "document_start",
+			"match_about_blank": true
 		}
 	],
 	"options_ui": {
@@ -45,12 +33,15 @@
 		"open_in_tab": true
 	},
 	"permissions": [
-		"<all_urls>",
 		"activeTab",
 		"contextMenus",
 		"storage",
 		"tabs",
-		"unlimitedStorage"
+		"unlimitedStorage",
+		"webNavigation",
+		"scripting",
+		"userScripts",
+		"sidePanel"
 	],
 	"optional_permissions": [
 		"bookmarks",
@@ -59,32 +50,50 @@
 		"nativeMessaging",
 		"downloads"
 	],
+	"host_permissions": [
+		"<all_urls>"
+	],
 	"icons": {
-		"48": "/icons/logo_notext.png"
+		"48": "icons/logo_notext.png"
 	},
 	"web_accessible_resources": [
-		"/quickmenu.html",
-		"/customSearch.html",
-		"/searchbar.html",
-		"/findbar.html",
-		"icons/search.svg",
-		"icons/crossmark.svg",
-		"icons/alert.svg",
-		"icons/spinner.svg",
-		"icons/code.svg",
-		"icons/logo_notext.svg",
-		"icons/icon.svg",
-		"/pagetiles.html"
+		{
+			"resources": [
+				"quickmenu.html",
+				"addContextSearchEngine.html",
+				"searchbar.html",
+				"findbar.html",
+				"pagetiles.html",
+				"blank.html",
+				"icons/search.svg",
+				"icons/crossmark.svg",
+				"icons/alert.svg",
+				"icons/spinner.svg",
+				"icons/code.svg",
+				"icons/logo_notext.svg",
+				"icons/icon.svg",
+				"icons/repeatsearch.svg",
+				"icons/qm.svg",
+				"inject_widgets.css",
+				"inject_sidebar.css"
+			],
+			"matches": [
+				"<all_urls>"
+			]
+		}
 	],
-	"browser_action": {
+	"action": {
 		"default_title": "ContextSearch",
 		"default_icon": {
-			"48": "/icons/logo_notext.png"
+			"48": "icons/logo_notext.png"
 		},
-		"default_popup": "/searchbar.html"
+		"default_popup": "searchbar.html"
+	},
+	"side_panel": {
+		"default_path": "blank.html"
 	},
 	"commands": {
-		"_execute_browser_action": {}
+		"_execute_action": {}
 	},
 	"omnibox": {
 		"keyword": "cs"

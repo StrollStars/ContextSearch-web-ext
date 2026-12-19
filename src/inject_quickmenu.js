@@ -1,7 +1,10 @@
 var screenCoords = {x:0, y:0};
 var cancelRequest = 0;
 
-var getQM = () => getShadowRoot().getElementById('CS_quickMenuIframe');
+// set the initial value on page load
+quickMenuObject.disabled = userOptions.quickMenuDisabledInNewTabs;
+
+const getQM = () => getShadowRoot().getElementById('CS_quickMenuIframe');
 
 function clearMouseDownTimer() {
 	clearTimeout(quickMenuObject.mouseDownTimer);
@@ -20,13 +23,17 @@ function deselectAllText(e) {
 }
 
 function checkToolStatus(name) {
-	let tool = userOptions.quickMenuTools.find( _tool => _tool.name === name );
+	let tool = getUserTool(name);
 	if ( !tool ) return false;
 	return tool.on ? true : false;
 }
 
-function openQuickMenu(e, searchTerms) {
+const getStyleProperty = (el, p) => parseFloat((window.getComputedStyle(el, null).getPropertyValue(p)));
+const getBorderWidth = (el) => parseFloat(getStyleProperty(el, 'border-left-width')) + parseFloat(getStyleProperty(el, 'border-right-width'));
+const getBorderHeight = (el) => parseFloat(getStyleProperty(el, 'border-top-width')) + parseFloat(getStyleProperty(el, 'border-bottom-width'));
 
+function openQuickMenu(e, searchTerms) {
+	
 	e = e || new MouseEvent('click');
 
 	let target = e.target;
@@ -35,18 +42,21 @@ function openQuickMenu(e, searchTerms) {
 	if ( target == document )
 		target = document.body;
 
-	let selection = searchTerms || getSelectedText(target).trim();
+	// let selection = searchTerms || getSelectedText(target).trim();
 
-	let searchTermsObject = {
-		selection: selection,
-		image: getImage(target),
-		link: getLink(target),
-		linkText: getLinkText(target),
-		page: window.location.href,
-		frame: target.ownerDocument.defaultView != top ? target.ownerDocument.defaultView.location.href : null
-	}
+	// let searchTermsObject = {
+	// 	selection: selection,
+	// 	image: getImage(target),
+	// 	link: getLink(target),
+	// 	linkText: getLinkText(target),
+	// 	page: window.location.href,
+	// 	frame: target.ownerDocument.defaultView != top ? target.ownerDocument.defaultView.location.href : null
+	// }
 
-	searchTerms = searchTerms || selection || linkOrImage(target, e) || searchTermsObject.frame || searchTermsObject.page || null;
+	let searchTermsObject = getContextsObject(e.target, e);
+
+	// set searchTerms by priority
+	searchTerms = searchTerms || searchTermsObject.selection || linkOrImage(target, e) || searchTermsObject.frame || searchTermsObject.page || null;
 
 	let _contexts = getContexts(target, e);
 	
@@ -67,7 +77,6 @@ function openQuickMenu(e, searchTerms) {
 		if ( target && !e.dataTransfer )
 			target.blur();
 	}
-
 	
 	if ( e.openingMethod && e.openingMethod === 'simple' && _contexts.length === 1 && _contexts[0] === 'page') {
 		_contexts.push('selection');
@@ -75,7 +84,7 @@ function openQuickMenu(e, searchTerms) {
 
 	quickMenuObject.contexts = _contexts;
 
-	browser.runtime.sendMessage({
+	sendMessage({
 		action: "openQuickMenu", 
 		screenCoords: quickMenuObject.screenCoords,
 		mouseCoords: quickMenuObject.mouseCoords,
@@ -90,6 +99,7 @@ function openQuickMenu(e, searchTerms) {
 var getUnderDiv = () => getShadowRoot().querySelector('#CS_underDiv');
 
 function addUnderDiv() {
+
 	if ( !userOptions.quickMenuPreventPageClicks ) return;
 	
 	let ud = getUnderDiv() || document.createElement('div');
@@ -100,6 +110,12 @@ function addUnderDiv() {
 function removeUnderDiv() {
 	
 	if ( getUnderDiv() ) getUnderDiv().parentNode.removeChild(getUnderDiv() );
+}
+
+function closeAllFolders() {
+	getShadowRoot().querySelectorAll('.CS_quickMenuIframe').forEach( el => {	
+		if ( el !== getQM() ) el.parentNode.removeChild(el);
+	});
 }
 
 function closeQuickMenu(eventType) {
@@ -115,6 +131,11 @@ function closeQuickMenu(eventType) {
 		(eventType === 'click_window' || eventType === 'click_quickmenutile' ) && 
 		quickMenuObject.locked
 	) return false;
+
+	if ( isQuickMenuLocked() ) return false;
+
+	// remove qm child windows
+	closeAllFolders();
 	
 	var qmc = getQM();
 
@@ -123,14 +144,22 @@ function closeQuickMenu(eventType) {
 		document.dispatchEvent(new CustomEvent('closequickmenu'));
 		
 		setTimeout(() => {
-			if (qmc && qmc.parentNode) qmc.parentNode.removeChild(qmc);
+
+			// hide vs display
+			if ( userOptions.quickMenuReuseVsClose && qmc ) {
+				qmc.style.display = 'none';
+				qmc.style.left = '-9999px';
+			}
+
+			// remove
+			else if (qmc && qmc.parentNode) qmc.parentNode.removeChild(qmc);
 		}, 100);
 	}
 	
 	removeUnderDiv();
 	
 	if ( ( userOptions.quickMenuDeselectTextOnSearch ) && eventType === 'click_quickmenutile' ) {
-		browser.runtime.sendMessage({action: "deselectAllText"});
+		sendMessage({action: "deselectAllText"});
 	}
 }
 
@@ -141,58 +170,112 @@ function getOffsets() {
 	return {x: xOffset, y: yOffset};
 }
 
-// build the floating container for the quickmenu
-function makeQuickMenuContainer(coords) {
+function makeMenuWindow(o) {
+	let qmc = document.createElement('iframe');
 
-	// skip opening menu if using instant search
-	// if ( checkToolStatus("repeatsearch") ) {
-
-	// 	let _id = userOptions.lastUsedId;
-
-	// 	browser.runtime.sendMessage({
-	// 		action: "search", 
-	// 		info: {
-	// 			menuItemId:_id,
-	// 			selectionText: quickMenuObject.searchTerms,
-	// 			openMethod: userOptions.lastUsedMethod || userOptions.quickMenuLeftClick
-	// 		}
-	// 	});
-
-	// 	return;
-	// }
-
-	let qmc = getQM();
-
-	if (qmc) qmc.parentNode.removeChild(qmc);
-	
-	qmc = document.createElement('iframe');
-
-	qmc.id = "CS_quickMenuIframe";
+	qmc.id = o.id;
+	qmc.className = "CS_quickMenuIframe";
 	
 	qmc.style.opacity = 0;
 	qmc.style.width = 0;
 	qmc.style.height = 0;
 
 	qmc.allowTransparency = true;
+	qmc.setAttribute('allow', "clipboard-read; clipboard-write");
 	
-	qmc.openingCoords = coords;
-	
+	qmc.openingCoords = o.coords;
+
+	qmc.onload = o.onload;
+	qmc.src = o.src;
+
 	getShadowRoot().appendChild(qmc);
 
-	//document.body.appendChild(qmc);
+	return qmc;
+}
 
-	qmc.src = browser.runtime.getURL('quickmenu.html');
+function repeatSearch() {
+	let _id = userOptions.lastUsedId;
+
+	const searchTerms = quickMenuObject?.modifiedTemplate 
+		? quickMenuObject.modifiedTemplate.replace("%s", quickMenuObject.searchTerms)
+		: quickMenuObject.searchTerms;
+
+
+	sendMessage({
+		action: "search", 
+		info: {
+			menuItemId:_id,
+			selectionText: searchTerms,
+			openMethod: userOptions.lastOpeningMethod || userOptions.quickMenuLeftClick
+		}
+	});
+}
+
+// build the floating container for the quickmenu
+function makeQuickMenuContainer(o) {
+
+	if ( checkToolStatus("repeatsearch") ) {
+		repeatSearch();
+		return;
+	}
+
+	let qmc = getQM();
+
+	if (qmc) qmc.parentNode.removeChild(qmc);
+
+	qmc = makeMenuWindow({
+		coords: o.coords,
+		id: "CS_quickMenuIframe",
+		onload: function() {
+			messageFrame(this, Object.assign({action: "openMenu", frameBorder: {width: this.offsetWidth, height: this.offsetHeight}, windowSize: {width: window.innerWidth, height:window.innerHeight}, menuScale: this.getBoundingClientRect().width / this.offsetWidth, maxHeight: getMaxIframeHeight()}, o))
+			//this.contentWindow.postMessage(Object.assign({action: "openMenu", frameBorder: {width: this.offsetWidth, height: this.offsetHeight}, windowSize: {width: window.innerWidth, height:window.innerHeight}, menuScale: this.getBoundingClientRect().width / this.offsetWidth, maxHeight: getMaxIframeHeight()}, o), this.src);
+		},
+		src: browser.runtime.getURL('quickmenu.html')
+	})
 
 	// Check if quickmenu fails to display
 	setTimeout(() => {
 		if (!qmc || qmc.ownerDocument.defaultView.getComputedStyle(qmc, null).getPropertyValue("display") === 'none') {
 			console.error('iframe quick menu hidden by external script (adblocker?).  Enabling context menu');
-			browser.runtime.sendMessage({action: 'enableContextMenu'});
+			sendMessage({action: 'enableContextMenu'});
 			removeUnderDiv();
 		}
 	}, 1000);
 
-	addUnderDiv();
+	// moved to qm open
+	// addUnderDiv();
+}
+
+function makeQuickMenuElementContainer(o) {
+
+	let qmc = makeMenuWindow({
+		coords: o.coords,
+		id: o.folder.id,
+		onload: function() {
+			messageFrame(this, {action: "openFolderNew", folder:o.folder, contexts: quickMenuObject.contexts, windowSize: {width: window.innerWidth, height:window.innerHeight}})
+			//this.contentWindow.postMessage({action: "openFolderNew", folder:o.folder, contexts: quickMenuObject.contexts, windowSize: {width: window.innerWidth, height:window.innerHeight}}, this.src);
+		},
+		src: browser.runtime.getURL('quickmenu.html#' + o.folder.id)
+	})
+
+	qmc.setAttribute('parentFrameId', o.parentFrameId );
+	qmc.style.transition = 'none';
+}
+
+const closeFolder = id => {
+	let f = getShadowRoot().getElementById(id);
+
+	if ( !f ) return;
+
+	let child = getShadowRoot().querySelector('iframe[parentFrameId="' + id + '"]');
+	// don't close if window has a child window
+	if ( child ) return;
+	f.parentNode.removeChild(f);
+}
+
+const closeChildFolders = id => {
+	let fs = getShadowRoot().querySelectorAll('iframe[parentFrameId="' + id + '"]');
+	fs.forEach(f => f.parentNode.removeChild(f));
 }
 
 // Listen for ESC and close Quick Menu
@@ -201,16 +284,16 @@ document.addEventListener('keydown', e => {
 	if (
 		e.key !== "Escape" ||
 		e.repeat ||
-		!userOptions.quickMenu		
+		quickMenuObject.disabled
 	) return false;
 	
-	browser.runtime.sendMessage({action: "closeQuickMenuRequest", eventType: "esc"});	
+	sendMessage({action: "closeQuickMenuRequest", eventType: "esc"});	
 });
 
 function scrollEventListener(e) {
 	if (window.scrollThrottler) return false;
 	window.scrollThrottler = true;
-	browser.runtime.sendMessage({action: "closeQuickMenuRequest", eventType: e.type});
+	sendMessage({action: "closeQuickMenuRequest", eventType: e.type});
 	setTimeout(() => window.scrollThrottler = false, 250);
 }
 
@@ -227,12 +310,12 @@ window.addEventListener(window.hasOwnProperty('onmousewheel') ? 'mousewheel' : '
 document.addEventListener('keydown', e => {
 	
 	if (
-		e.which !== userOptions.quickMenuKey ||
+		e.keyCode !== userOptions.quickMenuKey ||
 		e.repeat ||
 		!userOptions.quickMenuOnKey ||
-		!userOptions.quickMenu ||
 		getSelectedText(e.target) === "" ||
-		( isTextBox(e.target) && !userOptions.quickMenuAutoOnInputs)
+		( isTextBox(e.target) && !userOptions.quickMenuAutoOnInputs) ||
+		quickMenuObject.disabled
 	) return false;
 
 	quickMenuObject.keyDownTimer = Date.now();	
@@ -242,12 +325,12 @@ document.addEventListener('keydown', e => {
 document.addEventListener('keyup', e => {
 	
 	if (
-		e.which !== userOptions.quickMenuKey ||
+		e.keyCode !== userOptions.quickMenuKey ||
 		e.repeat ||
-		!userOptions.quickMenu ||
 		!userOptions.quickMenuOnKey ||
 		// check for typing in text box
-		( isTextBox(e.target) && !getSelectedText(e.target))
+		( isTextBox(e.target) && !getSelectedText(e.target)) ||
+		quickMenuObject.disabled
 	) return false;
 
 	if ( e.ctrlKey || e.shiftKey || e.altKey || e.metaKey ) return false;
@@ -262,11 +345,11 @@ document.addEventListener('keyup', e => {
 document.addEventListener('mousedown', e => {
 	
 	if (
-		!userOptions.quickMenu ||
 		!userOptions.quickMenuAuto || 
-		e.which !== 1 ||
+		e.button !== 0 ||
 		e.target.id === 'quickMenuElement' ||
-		e.target.parentNode.id === 'quickMenuElement'
+		e.target.parentNode.id === 'quickMenuElement' ||
+		quickMenuObject.disabled
 	) return false;
 	
 	quickMenuObject.mouseDownTargetIsTextBox = isTextBox(e.target);
@@ -274,16 +357,20 @@ document.addEventListener('mousedown', e => {
 
 document.addEventListener('mouseup', e => {
 
+	let searchTerms = getSelectedText(e.target);
+
 	if (
-		!userOptions.quickMenu ||
 		!userOptions.quickMenuAuto || 
-		e.which !== 1 ||
+		e.button !== 0 ||
 		e.target.id === 'quickMenuElement' ||
 		e.target.parentNode.id === 'quickMenuElement' ||
-		getSelectedText(e.target).trim() === "" ||
-		( userOptions.quickMenuAutoMaxChars && getSelectedText(e.target).length > userOptions.quickMenuAutoMaxChars ) ||
+		searchTerms.trim() === "" ||
+		( userOptions.quickMenuAutoMaxChars && searchTerms.length > userOptions.quickMenuAutoMaxChars ) ||
+		searchTerms.length < userOptions.quickMenuAutoMinChars ||
+		( !userOptions.quickMenuAutoOnDoubleClick && e.detail > 1 ) ||
 		( isTextBox(e.target) && !userOptions.quickMenuAutoOnInputs ) ||
-		( quickMenuObject.mouseDownTargetIsTextBox && !userOptions.quickMenuAutoOnInputs )
+		( quickMenuObject.mouseDownTargetIsTextBox && !userOptions.quickMenuAutoOnInputs ) ||
+		quickMenuObject.disabled
 		
 	) return false;
 
@@ -303,14 +390,21 @@ document.addEventListener('mouseup', e => {
 	clearMouseDownTimer();
 
 	// skip erroneous short selections
-	let searchTerms = getSelectedText(e.target);
+
 	setTimeout(() => {
 
 		if ( searchTerms === getSelectedText(e.target) ) {
-			 openQuickMenu(e);
-			 
+			openQuickMenu(e);
+
 			if ( userOptions.quickMenuCloseOnEdit && quickMenuObject.mouseDownTargetIsTextBox ) {
-				e.target.addEventListener('input', _e => browser.runtime.sendMessage({action: "closeQuickMenuRequest", eventType: "input"}), {once: true});
+
+				let handler = () => sendMessage({action: "closeQuickMenuRequest", eventType: "input"});
+				
+				const handlerType = userOptions.quickMenuCloseOnEditKeydown ? "keydown" : "input";
+				e.target.addEventListener(handlerType, handler, {once: true});
+
+				// remove listener if menu is closed
+				document.addEventListener('closequickmenu', () => e.target.removeEventListener(handlerType, handler), {once:true});	
 			}
 		}
 	}, 50);
@@ -320,12 +414,12 @@ document.addEventListener('mouseup', e => {
 document.addEventListener('mousedown', e => {
 
 	if (
-		!userOptions.quickMenu ||
 		!userOptions.quickMenuOnMouse ||
 		userOptions.quickMenuOnMouseMethod !== 'hold' ||
 		e.which !== userOptions.quickMenuMouseButton ||
 		( !hasSearchTerms(e) && !userOptions.quickMenuOnMouseOpenWithoutSelection ) ||
 		( isTextBox(e.target) && !userOptions.quickMenuAutoOnInputs ) ||
+		quickMenuObject.disabled ||
 		!e.isTrusted
 	) return false;
 
@@ -333,34 +427,48 @@ document.addEventListener('mousedown', e => {
 	if ( 
 		(userOptions.quickMenuOnMouseShift !== e.shiftKey)  ||
 		(userOptions.quickMenuOnMouseAlt !== e.altKey)  ||
-		(userOptions.quickMenuOnMouseCtrl !== e.ctrlKey)
+		(userOptions.quickMenuOnMouseCtrl && userOptions.quickMenuOnMouseCtrl !== e.ctrlKey)  // leave for link / linkText
 	) return false;
+
+	// check for pointer over selection
+	if ( getSelectedText(e.target) && userOptions.quickMenuOnlyOpenIfOverSelection && !isEventOnSelectedText(e) ) return false;
 
 	checkContextMenuEventOrder(e);
 
 	// if a non-default method is set, suppress the dcm
-	if ( e.which === 3 && userOptions.quickMenuMoveContextMenuMethod ) {
+	if ( e.button === 2 ) {
 
-		if ( 
-			e.altKey && userOptions.quickMenuMoveContextMenuMethod === 'alt' ||
-			e.ctrlKey && userOptions.quickMenuMoveContextMenuMethod === 'ctrl' ||
-			e.shiftKey && userOptions.quickMenuMoveContextMenuMethod === 'shift'
-		) return;
+		if ( userOptions.quickMenuMoveContextMenuMethod ) {
 
-		if ( userOptions.quickMenuMoveContextMenuMethod === 'dblclick' ) {
-			if ( Date.now() - quickMenuObject.mouseLastContextMenuTime > userOptions.quickMenuRightClickTimeout ) {
-				document.addEventListener('contextmenu', preventContextMenuHandler, {once: true});
-				quickMenuObject.mouseLastContextMenuTime = Date.now();
+			if ( 
+				e.altKey && userOptions.quickMenuMoveContextMenuMethod === 'alt' ||
+				e.ctrlKey && userOptions.quickMenuMoveContextMenuMethod === 'ctrl' ||
+				e.shiftKey && userOptions.quickMenuMoveContextMenuMethod === 'shift'
+			) return;
+
+			if ( userOptions.quickMenuMoveContextMenuMethod === 'dblclick' ) {
+				if ( Date.now() - quickMenuObject.mouseLastContextMenuTime > userOptions.quickMenuRightClickTimeout ) {
+					disableContextMenu();
+					quickMenuObject.mouseLastContextMenuTime = Date.now();
+				} else {
+					document.addEventListener('contextmenu', _e => {
+						clearMouseDownTimer();
+					}, {once: true});
+
+					return;
+				}
 			} else {
-				document.addEventListener('contextmenu', _e => {
-					clearMouseDownTimer();
-				}, {once: true});
-
-				return;
+				disableContextMenu();
 			}
-		} else {
-			document.addEventListener('contextmenu', preventContextMenuHandler, {once: true});
-		} 
+
+			disableContextMenu();
+		}
+			
+	}
+
+	if ( e.button === 1 ) {
+		disableLinks(e.target);
+		disableScroll(e.target);
 	}
 
 	let coords = Object.assign({}, screenCoords);
@@ -376,35 +484,22 @@ document.addEventListener('mousedown', e => {
 
 		// prevent losing text selection
 		document.addEventListener('mouseup', _e => {
-			if (_e.which !== e.which) return;
+			if (_e.button !== e.button) return;
 			_e.preventDefault();
 			quickMenuObject.mouseLastClickTime = Date.now();
 			clearMouseDownTimer();
 
 		}, {once: true});
 		
-		if (e.which === 1) {
+		if (e.button === 0) {
 			// Disable click to prevent links from opening
 			e.target.addEventListener('click', _e => {
-				if (_e.which !== 1) return;
+				if (_e.button !== 0) return;
 				_e.preventDefault();
-			}, {once: true});
-			
-		} else if (e.which === 2) {
-			// Disable click to prevent links from opening
-			e.target.addEventListener('mousedown', _e => {
-				if (_e.which !== 2) return;
-				_e.preventDefault();
-			}, {once: true});
-			
-		} else if (e.which === 3) {
-			// Disable the default context menu once
-			document.addEventListener('contextmenu', preventContextMenuHandler, {once: true});
-
-			// remove the listener after mouseup
-			document.addEventListener('mouseup', () => {
-				setTimeout(() => document.removeEventListener('contextmenu', preventContextMenuHandler), 50);
-			}, {once: true});
+			}, {once: true});		
+		} else if (e.button === 2 && userOptions.contextMenuOnMouseDown === false ) {
+			// Disable the default context menu once if using context-menu-on-mouseup
+			disableContextMenu();
 		}
 
 		quickMenuObject.mouseLastClickTime = Date.now();
@@ -424,34 +519,76 @@ document.addEventListener('mousedown', e => {
 document.addEventListener('mouseup', e => {
 
 	if (
-		!userOptions.quickMenu ||
 		!userOptions.quickMenuOnMouse ||
 		userOptions.quickMenuOnMouseMethod !== 'hold' ||
-		e.which !== userOptions.quickMenuMouseButton
+		e.which !== userOptions.quickMenuMouseButton ||
+		quickMenuObject.disabled
 	) return false;
-		
+
+	// mouseup before timer expires, re-enable the context menu
+	if ( quickMenuObject.mouseDownHoldTimer )
+		enableContextMenu();
+
 	clearMouseDownTimer();
+	
+	// slight delay to prevent context menu
+	setTimeout(() => {
+		enableContextMenu();
+		enableLinks();
+		enableScroll();
+	}, 50);
+	
+		
 }, {capture: true});
-
-function preventContextMenuHandler(e) {
-	if ( !userOptions.quickMenuAllowContextMenuNew ) {
-		e.preventDefault();
-	}
-}
-
-function removePreventContextMenuHandler(e) {
-	document.removeEventListener('contextmenu', preventContextMenuHandler);
-}
 
 function hasSearchTerms(e) {
 	return getSelectedText(e.target) || linkOrImage(e.target, e);
 }
 
+// track event listeners for suppressing scroll, links, context menus
+function disableDefaultHandler(e) {
+	e.preventDefault();
+	e.stopPropagation();
+}
+function disableLinks(el) {
+
+	if ( !userOptions.quickMenuPreventLinksOnMiddleButton ) return;
+
+	el.addEventListener('auxclick', disableDefaultHandler, {once: true});
+	el.dataset.csDisableLinks = true;
+}
+function enableLinks() {
+	document.querySelectorAll('[data-cs-disable-links]').forEach(el => {
+		el.removeEventListener('auxclick', disableDefaultHandler);
+		delete el.dataset.csDisableLinks;
+	});
+}
+function disableScroll(el) {
+
+	if ( !userOptions.quickMenuPreventScrollOnMiddleButton ) return;
+
+	document.addEventListener('mousedown', disableDefaultHandler, {once:true});
+	//el.dataset.csDisableScroll = true;
+}
+function enableScroll() {
+	//document.querySelectorAll('[data-cs-disable-scroll]').forEach(el => {
+		document.removeEventListener('mousedown', disableDefaultHandler);
+	//	delete el.dataset.csDisableScroll;
+	//});
+}
+function disableContextMenu(el) {
+
+	if ( userOptions.quickMenuAllowContextMenuNew ) return;
+
+	document.addEventListener('contextmenu', disableDefaultHandler, {once:true});
+}
+function enableContextMenu() {
+	document.removeEventListener('contextmenu', disableDefaultHandler, {once:true});
+}
 // Listen for quickMenuOnClick
 document.addEventListener('mousedown', e => {
 
 	if (
-		!userOptions.quickMenu ||
 		!userOptions.quickMenuOnMouse ||
 		!['click', 'dblclick'].includes(userOptions.quickMenuOnMouseMethod) ||
 		e.which !== userOptions.quickMenuMouseButton ||
@@ -459,21 +596,30 @@ document.addEventListener('mousedown', e => {
 			(!hasSearchTerms(e) && !userOptions.quickMenuOnMouseOpenWithoutSelection ) && 
 			e.target.id !== 'CS_underDiv'
 		) ||
-		( isTextBox(e.target) && !userOptions.quickMenuAutoOnInputs)
+		( isTextBox(e.target) && !userOptions.quickMenuAutoOnInputs) ||
+		quickMenuObject.disabled
 	) return false;
-
-	// let requiresModKey = userOptions.quickMenuOnMouseShift & userOptions.quickMenuOnMouseAlt & userOptions.quickMenuOnMouseCtrl;
 
 	// check for modifier keys
 	if ( 
 		(userOptions.quickMenuOnMouseShift !== e.shiftKey)  ||
-		(userOptions.quickMenuOnMouseAlt !== e.altKey)  ||
-		(userOptions.quickMenuOnMouseCtrl !== e.ctrlKey)
+		(userOptions.quickMenuOnMouseAlt !== e.altKey) ||
+		(userOptions.quickMenuOnMouseCtrl !== e.ctrlKey ||
+		(e.ctrlKey &&!userOptions.quickMenuOnMouseCtrl && !e.target.closest('a'))) // leave ctrlKey exception for link / linkText
 	) return false;
+
+	// if ( 
+	// 	(userOptions.quickMenuOnMouseShift !== e.shiftKey)  ||
+	// 	(userOptions.quickMenuOnMouseAlt !== e.altKey) /* ||
+	// 	(userOptions.quickMenuOnMouseCtrl !== e.ctrlKey)*/ // leave ctrlKey for link / linkText
+	// ) return false;
+
+		// check for pointer over selection
+	if ( getSelectedText(e.target) && userOptions.quickMenuOnlyOpenIfOverSelection && !isEventOnSelectedText(e) ) return false;
 
 	checkContextMenuEventOrder(e);
 
-	if ( e.which === 3 ) {
+	if ( e.button === 2 ) {
 
 		if ( 
 			e.altKey && userOptions.quickMenuMoveContextMenuMethod === 'alt' ||
@@ -483,55 +629,63 @@ document.addEventListener('mousedown', e => {
 
 		// if a non-default method is set, suppress the dcm
 		if ( userOptions.quickMenuMoveContextMenuMethod )
-			document.addEventListener('contextmenu', preventContextMenuHandler, {once: true});
+			disableContextMenu();
 	}
-	
-	// middle-click often used to open links and requires some caveots
-	if ( e.which === 2 && !getSelectedText(e.target) ) return false;
-	if ( e.which === 2 ) e.preventDefault();
+
+	if ( e.button === 1 ) {
+		disableLinks(e.target);
+		disableScroll(e.target);
+
+	//	if ( !getSelectedText(e.target) && !userOptions.quickMenuOnMouseOpenWithoutSelection ) return false;
+	}
 
 	// context menu on mousedown fixes
-	if ( e.which === 3 && userOptions.quickMenuMoveContextMenuMethod === 'dblclick' ) {
+	if ( e.button === 2 && userOptions.quickMenuMoveContextMenuMethod === 'dblclick' ) {
 
 		if ( Date.now() - quickMenuObject.mouseLastContextMenuTime < userOptions.quickMenuRightClickTimeout ) {
-			// clearMouseDownTimer();
-			// cancelRequest = Date.now();
-			// closeQuickMenu();
-
-			browser.runtime.sendMessage({action: "cancelQuickMenuRequest"});
-     		browser.runtime.sendMessage({action: "closeQuickMenuRequest"});
-			removePreventContextMenuHandler('quickMenuOnClick mousedown');
+			sendMessage({action: "cancelQuickMenuRequest"});
+			sendMessage({action: "closeQuickMenuRequest"});
+			enableContextMenu();
 			return;
 		}
 	}
 
-	if ( e.which === 3 ) {
+	if ( e.button === 2 ) {
 		quickMenuObject.mouseLastContextMenuTime = Date.now();
-		document.addEventListener('contextmenu', preventContextMenuHandler, {once: true});
 		
 		// update parent with mouseLastContextMenuTime for double-click check + cancel
 		if ( window !== top )
-			browser.runtime.sendMessage({action:"updateQuickMenuObject", quickMenuObject: quickMenuObject});
+			sendMessage({action:"updateQuickMenuObject", quickMenuObject: quickMenuObject});
 	}
 	
-	// timer for right mouse down
+	// timer for clearing event listeners set on mouse down
 	quickMenuObject.mouseDownTimer = setTimeout(() => {
-		removePreventContextMenuHandler('quickMenuOnClick mousedown 2');
+		enableLinks();
+		enableScroll();
+		enableContextMenu();
 		clearMouseDownTimer();
 	}, userOptions.quickMenuHoldTimeout);
+
 }, {capture: true});
 		
 // Listen for quickMenuOnClick	
-document.addEventListener('mouseup', e => {	
+document.addEventListener('contextmenu', quickMenuOnClickHandler);
+document.addEventListener('mouseup', quickMenuOnClickHandler , {capture: true});
 
-	if (
-		!userOptions.quickMenu || 
+function quickMenuOnClickHandler(e) {	
+
+	if ( 
 		!userOptions.quickMenuOnMouse ||
 		!['click', 'dblclick'].includes(userOptions.quickMenuOnMouseMethod) ||
 		e.which !== userOptions.quickMenuMouseButton ||
 		!quickMenuObject.mouseDownTimer ||
-		( !hasSearchTerms(e) && !userOptions.quickMenuOnMouseOpenWithoutSelection )
+		( !hasSearchTerms(e) && !userOptions.quickMenuOnMouseOpenWithoutSelection ) ||
+		quickMenuObject.disabled
 	) return false;
+
+	// do nothing on mouseup for systems where context menu is shown on mousedown
+	if ( e.type === 'mouseup' && e.button === 2 && userOptions.contextMenuOnMouseDown )
+		return;
 
 	if ( userOptions.quickMenuOnMouseMethod === 'dblclick' ) {
 
@@ -542,26 +696,30 @@ document.addEventListener('mouseup', e => {
 		}
 	}
 
+	if ( Date.now() - quickMenuObject.mouseLastClickTime < 500 && e.type === 'contextmenu' && userOptions.contextMenuOnMouseDown !== false ) {
+		enableContextMenu();
+		quickMenuObject.mouseLastClickTime = Date.now();
+		return true;
+	}
+
 	quickMenuObject.mouseLastClickTime = Date.now();
 	
+	e.preventDefault();
 	e.stopPropagation();
-	if ( e.which === 2 ) e.preventDefault();
-
 	openQuickMenu(e);
-
-}, {capture: true});
+}
 
 // listen for simple click
 document.addEventListener('mousedown', e => {
 
 	if ( 
-		!userOptions.quickMenu ||
 		!userOptions.quickMenuOnSimpleClick.enabled ||
 		userOptions.quickMenuOnSimpleClick.button !== e.which ||
 		!e.altKey && userOptions.quickMenuOnSimpleClick.alt ||
 		!e.ctrlKey && userOptions.quickMenuOnSimpleClick.ctrl ||
 		!e.shiftKey && userOptions.quickMenuOnSimpleClick.shift ||
-		getSelectedText(e.target)
+		getSelectedText(e.target) ||
+		quickMenuObject.disabled
 	) return;
 
 	let range, textNode, offset, word;
@@ -591,7 +749,7 @@ document.addEventListener('mousedown', e => {
 
 		document.addEventListener('mouseup', _e => {
 			
-			if ( _e.which !== e.which ) return;
+			if ( _e.button !== e.button ) return;
 			
 			_e.preventDefault();
 		
@@ -599,7 +757,8 @@ document.addEventListener('mousedown', e => {
 			setTimeout(() => openQuickMenu(e, e.target.innerText), 50);
 		}, {once: true});
 
-		if ( e.which === 3 && !userOptions.quickMenuAllowContextMenuNew ) document.addEventListener('contextmenu', _e => _e.preventDefault(), {once: true});
+		//if ( e.which === 3 && !userOptions.quickMenuAllowContextMenuNew ) document.addEventListener('contextmenu', _e => _e.preventDefault(), {once: true});
+		if ( e.button === 2 ) disableContextMenu();
 		return;
 	}
 
@@ -613,14 +772,16 @@ document.addEventListener('mousedown', e => {
 		
 		if ( e.shiftKey ) document.addEventListener('selectstart', _e => _e.preventDefault(), {once: true});
 
-		if ( e.which === 3 && !userOptions.quickMenuAllowContextMenuNew ) document.addEventListener('contextmenu', _e => _e.preventDefault(), {once: true});
+		//if ( e.which === 3 && !userOptions.quickMenuAllowContextMenuNew ) document.addEventListener('contextmenu', _e => _e.preventDefault(), {once: true});
 		
+		if ( e.button === 2 ) disableContextMenu();
+
 		// prevent links
 		document.addEventListener('click', _e => _e.preventDefault(), {once: true});
 
 		document.addEventListener('mouseup', _e => {
 			
-			if ( _e.which !== e.which ) return;
+			if ( _e.button !== e.button ) return;
 			
 			_e.preventDefault();
 
@@ -652,8 +813,8 @@ document.addEventListener('mousedown', e => {
 
 document.addEventListener('dragstart', e => {
 	if (
-		!userOptions.quickMenu ||
-		!userOptions.quickMenuOnDrag
+		!userOptions.quickMenuOnDrag ||
+		quickMenuObject.disabled
 	) return;
 
 	// check for modifier keys
@@ -677,6 +838,9 @@ document.addEventListener('dragstart', e => {
 }, {capture: true});
 
 function lockQuickMenu() {
+
+	quickMenuObject.locked = true;
+
 	var qmc = getQM();
 	
 	if ( !qmc ) return;
@@ -684,9 +848,7 @@ function lockQuickMenu() {
 	lock();
 		
 	function lock() {
-		qmc.contentWindow.postMessage({action: "lock" }, browser.runtime.getURL('/quickmenu.html'));
-		quickMenuObject.locked = true;
-		
+		qmc.contentWindow.postMessage({action: "lock" }, browser.runtime.getURL('/quickmenu.html'));		
 		removeUnderDiv();
 	}
 }
@@ -706,24 +868,33 @@ function unlockQuickMenu() {
 	addUnderDiv();
 }
 
+function isQuickMenuLocked() {
+	let tool = getUserTool("lock");
+	return (tool && tool.persist && tool.on);
+}
+
 // unlock if quickmenu is closed
 document.addEventListener('closequickmenu', () => {
-		
-	if ( !userOptions.quickMenuTools.find( tool => tool.name === "lock" && tool.persist ) )
+
+	let tool = getUserTool("lock");
+
+	if ( !(tool && tool.persist) )
 		quickMenuObject.locked = false;
+		
+	// if ( !userOptions.quickMenuTools.find( tool => tool.name === "lock" && tool.persist ) )
+		// quickMenuObject.locked = false;
 }, {capture: true});
 
 // close quickmenu when clicking anywhere on page
 document.addEventListener("click", e => {
 
-	if ( getQM() && getQM().classList.contains('CS_resizing') ) {
-		browser.runtime.sendMessage({action: "editQuickMenu"});
+	// do nothing if editing
+	if ( getShadowRoot().querySelector(".CS_overDiv.editQuickMenu") )
 		return;
-	}
 
 	if (Date.now() - quickMenuObject.mouseLastClickTime < 100) return;
 	
-	if ( userOptions.quickMenuAllowContextMenuNew && e.which !== 1 ) return;
+	if ( userOptions.quickMenuAllowContextMenuNew && e.button !== 0 ) return;
 
 	if ( getQM() && e.target.id === "CS_icon") return;
 	
@@ -731,15 +902,7 @@ document.addEventListener("click", e => {
 	if ( getQM() && !quickMenuObject.locked)
 		e.preventDefault();
 
-	browser.runtime.sendMessage({action: "closeQuickMenuRequest", eventType: "click_window"});
-}, {capture: true});
-
-// track mouse position
-document.addEventListener("mousemove", e => {
-	quickMenuObject.mouseCoords = {x: e.clientX, y: e.clientY};
-	quickMenuObject.screenCoords = {x: e.screenX, y: e.screenY};
-
-	screenCoords = {x: e.screenX, y: e.screenY};
+	sendMessage({action: "closeQuickMenuRequest", eventType: "click_window"});
 }, {capture: true});
 
 // prevent quickmenu during drag events
@@ -760,12 +923,12 @@ window.addEventListener('keydown', e => {
 	// links and text boxes need to be blurred before focus can be applied to search bar (why?)
 	e.target.blur();
 	
-	browser.runtime.sendMessage({action: "focusSearchBar"});
+	sendMessage({action: "focusSearchBar"});
 });
 
 // document.addEventListener('keydown', e => {
 // 	if ( userOptions.quickMenuCloseOnKeydown )
-// 		browser.runtime.sendMessage({action: "closeQuickMenuRequest", eventType: "keydown"});
+// 		sendMessage({action: "closeQuickMenuRequest", eventType: "keydown"});
 // });
 
 browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -781,64 +944,122 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 				}
 				
 				if ( !getQM() ) break;
+
 				closeQuickMenu(message.eventType || null);
 
 				break;
-				
-			case "openQuickMenu":
+
+			case "closeFolder":
+				closeFolder(message.id);
+				break;
+
+			case "closeAllFolders":
+				closeAllFolders();
+				break;
+
+			case "resizeAll":
+				getShadowRoot().querySelectorAll('.CS_quickMenuIframe').forEach( el => {	
+					el.contentWindow.postMessage({action: "resizeMenu", options: message.options || {}}, browser.runtime.getURL('/quickmenu.html'));		
+				});
+				break;
+
+			case "openQuickMenu": {
 
 				// opened by shortcut
 				if ( !message.screenCoords) message.screenCoords = quickMenuObject.screenCoords;
 
-				let x = (message.screenCoords.x - (quickMenuObject.screenCoords.x - quickMenuObject.mouseCoords.x * window.devicePixelRatio)) / window.devicePixelRatio;				
-				let y = (message.screenCoords.y - (quickMenuObject.screenCoords.y - quickMenuObject.mouseCoords.y * window.devicePixelRatio)) / window.devicePixelRatio;
+				let x = quickMenuObject.mouseCoords.x;
+				let y = quickMenuObject.mouseCoords.y;
 
-				quickMenuObject.searchTerms = message.searchTerms;
+				// recalculate for iframes
+				if ( document.activeElement.nodeName === "IFRAME" ) {
+					let rect = document.activeElement.getBoundingClientRect();
+					x = message.mouseCoords.x + rect.left;
+					y = message.mouseCoords.y + rect.top;
+				}
+
+				quickMenuObject.searchTerms = message.searchTerms || "";
 				quickMenuObject.lastOpeningMethod = message.openingMethod || null;
-				quickMenuObject.contexts = message.contexts;
-				quickMenuObject.searchTermsObject = message.searchTermsObject;
+				quickMenuObject.contexts = message.contexts || [];
+				quickMenuObject.searchTermsObject = message.searchTermsObject || {};
 
 				// keep old menu if locked
 				if ( quickMenuObject.locked && getQM() ) {
 					quickMenuObject.searchTerms = message.searchTerms;
-					browser.runtime.sendMessage({
+					sendMessage({
 						action: "updateQuickMenuObject", 
 						quickMenuObject: quickMenuObject
 					}).then(() => {
-						browser.runtime.sendMessage({action: "dispatchEvent", e: "quickMenuComplete"});
+						sendMessage({action: "dispatchEvent", e: "quickMenuComplete"});
 					});
 					break;
 				}
 
-				makeQuickMenuContainer({'x': x,'y': y});
+				if ( message.folder ) {
+
+					const removeChildren = (id) => {
+						let child = getShadowRoot().querySelector('iframe[parentFrameId="' + id + '"]');
+
+						if ( child ) {
+							child.parentNode.removeChild(child);
+							removeChildren(child.id);
+						}
+					}
+				
+					let parentFrame = getShadowRoot().getElementById(message.parentId) || getQM();
+
+					if ( parentFrame ) {
+						y = parentFrame.getBoundingClientRect().top + message.top / window.devicePixelRatio * userOptions.quickMenuScale;
+						x = parentFrame.getBoundingClientRect().right;		
+					}
+
+					// close other open child frames of parentId
+					removeChildren(message.parentId);
+
+					makeQuickMenuElementContainer({
+						coords: {x:x, y:y}, 
+						folder: message.folder, 
+						parentFrameId: message.parentId
+					});
+					break;
+				}
+
+				// skip opening menu if using instant search
+				if ( checkToolStatus("repeatsearch") && userOptions.quickMenuRepeatSearchHideMenu ) {
+
+					repeatSearch();
+
+					break;
+				}
+
+				// if the menu is open, reuse it
+				if ( userOptions.quickMenuReuseVsClose && getQM() ) {
+					let qmc = getQM();
+
+					let borderWidth = getBorderWidth(qmc);
+					let borderHeight = getBorderHeight(qmc);
+
+					let initialOffsets = getQuickMenuOpeningPosition({
+						width: parseFloat(qmc.style.width),
+						height: parseFloat(qmc.style.height),
+						x: x,
+						y: y,
+						borderWidth: borderWidth
+					});
+
+					qmc.style.left = initialOffsets.x + "px";
+					qmc.style.top = initialOffsets.y + "px";
+					qmc.style.display = null;
+					qmc.style.opacity = 1;
+					break;
+				}
+
+				makeQuickMenuContainer({
+					coords: {x:x, y:y}
+				});
 				
 				break;
-			
-			case "updateQuickMenuObject":
-
-				quickMenuObject = { 
-					keyDownTimer: quickMenuObject.keyDownTimer,
-					mouseDownTimer: quickMenuObject.mouseDownTimer,
-					mouseDownHoldTimer: quickMenuObject.mouseDownHoldTimer,
-					mouseCoords: quickMenuObject.mouseCoords,
-					screenCoords: quickMenuObject.screenCoords,
-					mouseCoordsInit: message.quickMenuObject.mouseCoordsInit,
-					mouseLastClickTime: Math.max(message.quickMenuObject.mouseLastClickTime, quickMenuObject.mouseLastClickTime),
-					lastSelectTime: Math.max(message.quickMenuObject.lastSelectTime, quickMenuObject.lastSelectTime),
-					lastSelectText: message.quickMenuObject.lastSelectText,
-					locked: message.quickMenuObject.locked,
-					searchTerms: message.quickMenuObject.searchTerms,
-					searchTermsObject: message.quickMenuObject.searchTermsObject,
-					disabled: message.quickMenuObject.disabled,
-					mouseDownTargetIsTextBox: message.quickMenuObject.mouseDownTargetIsTextBox,
-					mouseLastContextMenuTime:Math.max(message.quickMenuObject.mouseLastContextMenuTime, quickMenuObject.mouseLastContextMenuTime),
-					contexts:quickMenuObject.contexts
-				};
-
-				// iframe needs to disable here
-				if (quickMenuObject.disabled) userOptions.quickMenu = false;
-				
-				break;
+			}
 				
 			case "lockQuickMenu":				
 				lockQuickMenu();
@@ -846,26 +1067,58 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 				
 			case "unlockQuickMenu":
 				unlockQuickMenu();
-				break;			
+				break;	
+
+			case "quickMenuIframeFolderLoaded": {
 				
-			case "quickMenuIframeLoaded":
+				var qmc = getShadowRoot().getElementById(message.folder.id);
+
+				qmc.style.cssText += ";--opening-opacity: " + userOptions.quickMenuOpeningOpacity;
+				qmc.style.setProperty('--cs-custom-scale', userOptions.quickMenuScale);
+
+				qmc.style.left = qmc.openingCoords.x - 4 + "px";
+				qmc.style.top = qmc.openingCoords.y + "px";
+				qmc.style.opacity = 1;
+
+				let borderWidth = getBorderWidth(qmc);
+				let borderHeight = getBorderHeight(qmc);
+
+				qmc.style.width = message.size.width + borderWidth + "px";
+				qmc.style.height = Math.min(message.size.height + borderHeight, window.innerHeight * window.devicePixelRatio / userOptions.quickMenuScale) + "px";
+
+				// check for room to open the menu
+				let parentFrame = getShadowRoot().getElementById(qmc.getAttribute("parentFrameId")) || getQM();
+				let pfr = parentFrame.getBoundingClientRect();
+				let qmr = qmc.getBoundingClientRect();
+
+				if ( parentFrame && pfr.left > window.innerWidth - pfr.right && window.innerWidth - pfr.right < qmr.width ) {
+					qmc.style.left = pfr.left - qmr.width + 4 + "px";
+				}
+
+				setTimeout(() => repositionOffscreenElement(qmc), 2);
+				break;
+			}
+				
+			case "quickMenuIframeLoaded": {
 
 				if ( Date.now() - cancelRequest < 1000) {
 					return closeQuickMenu();
 				}
 
-				browser.runtime.sendMessage({
+				sendMessage({
 					action: "updateQuickMenuObject", 
 					quickMenuObject: quickMenuObject
 				});
 				
-				var qmc = getQM();
+				let qmc = getQM();
 				
 				qmc.style.cssText += ";--opening-opacity: " + userOptions.quickMenuOpeningOpacity;
-				qmc.style.setProperty('--cs-scale', userOptions.quickMenuScale);
+				qmc.style.setProperty('--cs-custom-scale', userOptions.quickMenuScale);
+
 				if ( !userOptions.enableAnimations ) qmc.style.setProperty('--user-transition', 'none');
 
-				let borderWidth = parseFloat(window.getComputedStyle(qmc, null).getPropertyValue('border-width'));
+				let borderWidth = getBorderWidth(qmc);
+				let borderHeight = getBorderHeight(qmc);
 
 				let initialOffsets = getQuickMenuOpeningPosition({
 					width: message.size.width,
@@ -886,9 +1139,14 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 						bottom: Number.MAX_SAFE_INTEGER 
 					},
 					onUndock: o => {
+
 						if ( qmc.resizeWidget ) qmc.resizeWidget.setPosition();
 						
-						qmc.contentWindow.postMessage({action: "resizeMenu", options: {move: true, maxHeight: getMaxIframeHeight()}}, browser.runtime.getURL('/quickmenu.html'));
+						// don't resize initially
+						if ( !o ) {
+							qmc.contentWindow.postMessage({action: "resizeMenu", options: {move: true, openFolder:true, maxHeight: getMaxIframeHeight()}}, browser.runtime.getURL('/quickmenu.html'));
+							
+						}
 						
 						window.quickMenuLastOffsets = o.lastOffsets;
 						
@@ -912,9 +1170,13 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 				qmc.getBoundingClientRect();
 				qmc.style.opacity = null;
+				qmc.style.transition = null;
+
+				qmc.style.width = message.size.width + "px";
+				qmc.style.height = message.size.height + "px";
 				
 				if ( !message.resizeOnly )
-					browser.runtime.sendMessage({action: "dispatchEvent", e: "quickMenuComplete"});
+					sendMessage({action: "dispatchEvent", e: "quickMenuComplete"});
 				
 				qmc.columns = _message.columns;
 				qmc.tileCount = _message.tileCount;
@@ -946,36 +1208,22 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 				setTimeout(() => {
 					if ( userOptions.quickMenuSearchBarFocus )
-						browser.runtime.sendMessage({action: "focusSearchBar"});
+						sendMessage({action: "focusSearchBar"});
 				}, 50);
 
-				break;
-
-			case "editQuickMenu":
-
-				function removeOverDiv() {
-					let overDiv = getShadowRoot().querySelector(".CS_overDiv.editQuickMenu");
-					if (overDiv) overDiv.parentNode.removeChild(overDiv);
-				}
-
-				var qmc = getQM();
-
-				if (qmc.resizeWidget) {
-					removeResizeWidget();
-					removeOverDiv();
-					qmc.contentWindow.postMessage({action: "editEnd"}, browser.runtime.getURL('/quickmenu.html'));
-
-					break;
-				}
-
-				let overDiv = document.createElement('div');
-				overDiv.className = "CS_overDiv editQuickMenu";
-				getShadowRoot().appendChild(overDiv);
-
-				document.addEventListener('closequickmenu', removeOverDiv, {once: true});
-				installResizeWidget();
+				addUnderDiv();
 
 				break;
+			}
+
+			case "editQuickMenu": {
+
+				let qmc = getQM();
+
+				( message.on ) ? editOn(qmc) : editOff(qmc);
+
+				break;
+			}
 
 			case "deselectAllText":
 				deselectAllText();
@@ -985,7 +1233,6 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 				clearMouseDownTimer();
 				cancelRequest = Date.now();
 				break;
-
 		}
 	}
 });
@@ -999,15 +1246,24 @@ function installResizeWidget() {
 	let tileSize = iframe.tileSize;
 	let originalRect;
 
-	let resizeWidget = addResizeWidget(iframe, {
+	let resizeWidget = ResizeWidget(iframe, {
 		tileSize: tileSize,
 		columns: columns,
 		rows: Math.ceil(tileCount / columns ),
+		// snapToGrid: true,
 		onDragStart: o => {
 			iframe.docking.translatePosition('top', 'left');
 			originalRect = iframe.getBoundingClientRect();
+
+			document.addEventListener('click', e => {
+				e.preventDefault();
+				e.stopPropagation();
+			}, {once: true})
+
 		},
 		onDrag: o => {
+
+			iframe.classList.add('CS_resizing');
 
 			resizeWidget.style.visibility = 'hidden';
 
@@ -1029,10 +1285,12 @@ function installResizeWidget() {
 					userOptions.quickMenuRowsSingleColumn = o.rows;
 			}
 
-			// // rebuild menu with new dimensions
+			// rebuild menu with new dimensions
 			iframe.contentWindow.postMessage({action: "rebuildQuickMenu", userOptions: userOptions, columns:o.columns, rows:o.rows, rect: iframe.getBoundingClientRect(), devicePixelRatio: window.devicePixelRatio}, browser.runtime.getURL('/quickmenu.html'));
 		},
 		onDrop: o => {
+
+			iframe.classList.remove('CS_resizing');
 
 			resizeWidget.style.visibility = null;
 			
@@ -1040,7 +1298,7 @@ function installResizeWidget() {
 			iframe.docking.options.lastOffsets = iframe.docking.getOffsets();
 
 			// resize the menu again to shrink empty rows					
-			iframe.contentWindow.postMessage({action: "resizeMenu", options: {maxHeight: getMaxIframeHeight(), rebuildTools: true}}, browser.runtime.getURL('/quickmenu.html'));
+			iframe.contentWindow.postMessage({action: "resizeMenu", options: {openFolder:true, maxHeight: getMaxIframeHeight(), rebuildTools: true}}, browser.runtime.getURL('/quickmenu.html'));
 			
 			// reset the fixed quadrant
 			runAtTransitionEnd(iframe, ["height", "width"], () => {
@@ -1051,12 +1309,12 @@ function installResizeWidget() {
 			});
 				
 			// save prefs
-			browser.runtime.sendMessage({action: "saveUserOptions", userOptions: userOptions, source: "inject_quickmenu ondrop"});
+			sendMessage({action: "saveUserOptions", userOptions: userOptions, source: "inject_quickmenu ondrop"});
 		}
 	});
 
 //	resizeWidget.style.opacity = 1;
-	iframe.classList.add('CS_resizing');
+	
 	resizeWidget.classList.add("editQuickMenu");
 	
 	// hide the widget until the menu is done transitioning
@@ -1079,7 +1337,7 @@ function removeResizeWidget() {
 
 	if (qmc.resizeWidget) {
 		qmc.resizeWidget.parentNode.removeChild(qmc.resizeWidget);
-		qmc.classList.remove('CS_resizing');
+//		qmc.classList.remove('CS_resizing');
 		delete qmc.resizeWidget;
 	}
 }
@@ -1090,7 +1348,8 @@ function getMaxIframeHeight() {
 
 function quickMenuResize(e) {
 
-	let iframe = getQM();
+	let iframe = [...getShadowRoot().querySelectorAll('.CS_quickMenuIframe, #CS_quickMenuIframe')].find(el => el.contentWindow === e.source);
+
 	if ( !iframe ) return;
 
 	if ( iframe.resizeWidget && e.data.tileSize) {
@@ -1132,16 +1391,23 @@ function quickMenuResize(e) {
 window.addEventListener('message', e => {
 
 	switch ( e.data.action ) {
-		case "quickMenuResize":
+		case "resizeIframe":{
 
-			let url = new URL(browser.runtime.getURL(''));
+			url = new URL(browser.runtime.getURL(''));
 
 			if ( e.origin !== url.origin ) return;
+
+			if ( !getQM()) return;
+
+			if ( e.source != getQM().contentWindow ) return;
 			
 			if ( !e.data.size ) return;
 
+			if ( getQM().classList.contains("CS_resizing")) return;
+
 			quickMenuResize(e);
 			break;
+		}
 	}
 });
 
@@ -1180,64 +1446,175 @@ function getQuickMenuOpeningPosition(o) {
 
 }
 
-function showIcon(searchTerms, e) {
+function showIcon(e) {
 
-	removeIcon = () => {
+	const removeIcon = () => {
 		let img = getShadowRoot().getElementById('CS_icon');
+		if (img) img.parentNode.removeChild(img);
+	}
 
-		// delay required for click / mouseup order weirdness
-		if ( img ) setTimeout(() => img.parentNode.removeChild(img), 25);
+	const moveIcon = (_img) => {
+		_img.style.top = e.pageY + 4 + userOptions.quickMenuIcon.y + "px";
+		_img.style.left = e.pageX + 4 + userOptions.quickMenuIcon.x + "px";
 	}
 
 	if ( !userOptions.quickMenuIcon.enabled ) return;
 
-	if ( !searchTerms ) return removeIcon();
+	if ( !getSelectedText(e.target) ) return removeIcon();
 
 	let img = getShadowRoot().getElementById('CS_icon');
 
-	if ( e.target === img ) return;
-
-	if ( img ) return removeIcon();
+	if ( img ) return moveIcon(img);
 
 	// convert relative urls to extension urls
 	let url = userOptions.quickMenuIcon.url.includes(":") ? userOptions.quickMenuIcon.url : browser.runtime.getURL(userOptions.quickMenuIcon.url);
 
 	img = new Image();
 	img.src = url || browser.runtime.getURL('icons/logo_notext.svg');
-	img.style.top = e.pageY + 4 + userOptions.quickMenuIcon.y + "px";
-	img.style.left = e.pageX + 4 + userOptions.quickMenuIcon.x + "px";
 	img.id = 'CS_icon';
 	img.title = 'ContextSearch web-ext';
+	moveIcon(img);
 
-	img.addEventListener('click', () => openQuickMenu(e, searchTerms));
+	// use mousedown to catch click -> mouseup events
+	img.addEventListener('mousedown', _e => {
+		_e.preventDefault();
+		_e.stopImmediatePropagation();
+
+		removeIcon();
+		openQuickMenu(e, quickMenuObject.searchTerms);
+	});
 
 	getShadowRoot().appendChild(img);
 
 	// if qm opened by other means, remove
 	document.addEventListener('quickMenuComplete', removeIcon, {once: true});
-	
 }
 
-document.addEventListener('mouseup', e => {
-	let searchTerms = getSelectedText(e.target);
-	showIcon(searchTerms, e);
+document.addEventListener('click', e => {
+	setTimeout(() => showIcon(e), 25);
 });
 
 function checkContextMenuEventOrder(e) {
-	if ( e.which !== 3 ) return;
+	if ( e.button !== 2 ) return;
 	if ( userOptions.quickMenuMoveContextMenuMethod || !userOptions.checkContextMenuEventOrder ) return;
 
 	let time = Date.now();
 
 	document.addEventListener('contextmenu', _e => {
-		if ( Date.now() - time < 10 ) {
+		if ( Date.now() - time < 25 ) {
+
+			userOptions.contextMenuOnMouseDown = true;
+
 			document.addEventListener('quickMenuComplete', e => {
 				if ( window == top ) checkContextMenuEventOrderNotification();
 				else window.top.checkContextMenuEventOrderNotification();
 			}, {once: true});
+		} else {
+			userOptions.contextMenuOnMouseDown = false;
 		}
+
+		sendMessage({action: "saveUserOptions", userOptions: userOptions, source: "checkContextMenuEventOrderYes"});
+
 	}, {once: true});
 }
 
-if ( window == top && addParentDockingListeners && typeof addParentDockingListeners === 'function')
+function isEventOnSelectedText(e) {
+
+	const isInside = (point, rect) => point.x > rect.left && point.x < rect.right && point.y > rect.top && point.y < rect.bottom;
+
+	var selection = window.getSelection();
+	var range = selection.getRangeAt(0); 
+
+	for ( let rect of range.getClientRects() ) {
+		if ( isInside(e,rect) ) return true;
+	}
+
+	return false;
+}
+
+const isEditing = el => {
+	return el.classList.contains("CS_editing");
+}
+
+const editRemoveOverDiv = () => {
+	let overDiv = getShadowRoot().querySelector(".CS_overDiv.editQuickMenu");
+	if (overDiv) overDiv.parentNode.removeChild(overDiv);
+}
+
+const editAddOverDiv = () => {
+	let overDiv = document.createElement('div');
+	overDiv.className = "CS_overDiv editQuickMenu";
+	getShadowRoot().appendChild(overDiv);
+	overDiv.addEventListener('click', e => sendMessage({action: "editQuickMenu", on:false}));
+}
+
+const editOff = el => {
+	removeResizeWidget();
+	editRemoveOverDiv();
+	el.classList.remove('CS_editing');
+	el.contentWindow.postMessage({action: "editEnd"}, browser.runtime.getURL('/quickmenu.html'));
+}
+
+const editOn = el => {
+	installResizeWidget();
+	editAddOverDiv();
+	el.classList.add('CS_editing');
+	document.addEventListener('closequickmenu', editRemoveOverDiv, {once: true});
+}
+
+function StatusBar() {
+
+	this.createStatusButton = createStatusButton;
+
+	function createStatusBar() {
+		if ( window != top ) return;
+		let div = document.createElement('div');
+		div.id = 'CS_statusBar';
+		getShadowRoot().appendChild(div);
+		let b = createStatusButton(browser.runtime.getURL("/icons/logo_notext.svg"));
+		b.title = browser.runtime.getManifest().name;
+	}
+
+	function createStatusButton(icon, callback) {
+		let div = document.createElement('div');
+		div.className = 'CS_statusButton';
+
+		let img = new Image();
+		img.src = icon;
+		div.appendChild(img);
+		img.onclick = callback;
+
+		let sb = getShadowRoot().querySelector('#CS_statusBar');
+		sb.appendChild(div);
+
+		return div;
+	}
+
+	this.init = () => {
+
+		if ( window == top && userOptions.showStatusBar ) {
+			createStatusBar();
+		//	&& checkToolStatus("repeatsearch")
+			// createStatusButton(browser.runtime.getURL("/icons/repeatsearch.svg"), () => {
+			// 	alert('yep');
+			// });
+			const setStatus = (el, on) => {
+				el.title = `${i18n("quickmenu")} ${(on ? "on" : "off")}`;
+				el.classList.toggle("on", on);
+			}
+			let div = createStatusButton(browser.runtime.getURL("/icons/qm.svg"), () => {
+				QMtools['disable'].action();
+				setStatus(div, !quickMenuObject.disabled);
+			});
+
+			setStatus(div, !quickMenuObject.disabled);
+		}
+	}
+}
+
+// prevents huge icons
+setTimeout(() => new StatusBar().init(), 1000);
+
+if ( window == top && typeof addParentDockingListeners === 'function')
 	addParentDockingListeners('CS_quickMenuIframe', 'quickMenu');
+

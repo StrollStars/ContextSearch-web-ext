@@ -25,6 +25,103 @@ function unOffsetElement(el, prop, name) {
 	el.style.setProperty('--cs-'+name+'-'+prop, null);
 }
 
+function repositionOffscreenElement( element, padding ) {
+
+	padding = padding || { top:0, bottom:0, left:0, right:0 };
+
+	let fixed = window.getComputedStyle( element, null ).getPropertyValue('position') === 'fixed' ? true : false;
+	
+	let originalTransition = element.style.transition || null;
+	// let originalDisplay = element.style.display || null;
+	// element.style.transition = 'none';
+
+//	element.style.display = 'none';
+
+	element.style.maxHeight = element.style.maxWidth = 0;
+
+	// move if offscreen
+	let scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
+	let scrollbarHeight = window.innerHeight - document.documentElement.clientHeight;
+	
+	element.style.maxHeight = element.style.maxWidth = null;
+	
+	// element.style.display = originalDisplay;
+
+	// element.style.transition = 'all .15s';
+	
+	let rect = element.getBoundingClientRect();
+	
+	if ( ! fixed ) {
+		
+		let maxWidth = Math.min(window.innerWidth, document.body.getBoundingClientRect().right);
+		let maxHeight = Math.min(window.innerHeight, document.body.getBoundingClientRect().bottom);
+		
+		if (rect.y < 0) 
+			element.style.top = Math.max(parseFloat(element.style.top) - rect.y, 0) + padding.top + "px";
+		
+		if (rect.bottom > window.innerHeight) 
+			element.style.top = parseFloat(element.style.top) - ((rect.y + rect.height) - window.innerHeight) - scrollbarHeight - padding.bottom + "px";
+		
+		if (rect.x < 0) 
+			element.style.left = Math.max(parseFloat(element.style.left) - rect.x, 0) + padding.left + "px";
+		
+		if (rect.right > maxWidth ) 
+			element.style.left = parseFloat(element.style.left) - ((rect.x + rect.width) - maxWidth) - padding.right + "px";
+
+		return;
+	}
+	
+	if ( rect.bottom > window.innerHeight - scrollbarHeight ) {
+		if ( element.style.bottom )
+			element.style.bottom = "0";
+		else 
+			element.style.top = (window.innerHeight - scrollbarHeight - rect.height) + "px";
+		
+		// console.log('bottom overflow');
+	}
+
+	if (rect.top < 0) {
+		if ( element.style.bottom ) 
+			element.style.bottom = (window.innerHeight - rect.height) + "px";
+		else
+			element.style.top = "0";
+		
+		// console.log('top overflow');
+	}
+	
+	if ( rect.right > window.innerWidth - scrollbarWidth ) {
+		if ( element.style.right )
+			element.style.right = "0";
+		else 
+			element.style.left = (window.innerWidth - scrollbarWidth - rect.width) + "px";
+		
+		// console.log('right overflow');
+	}
+	
+	if ( rect.left < 0 ) {
+		if ( element.style.right ) 
+			element.style.right = (window.innerWidth - rect.width) + "px";
+		else
+			element.style.left = "0";
+		
+		// console.log('left overflow');
+	}
+
+	runAtTransitionEnd(element, ["top", "bottom", "left", "right"], () => {
+		element.style.transition = originalTransition;
+	})
+	
+	// if (rect.y + rect.height > window.innerHeight) 
+		// element.style.top = parseFloat(element.style.top) - ((rect.y + rect.height) - window.innerHeight) - scrollbarHeight + "px";
+	
+	// if (rect.left < 0) 
+		// element.style.left = (parseFloat(element.style.left) - rect.x) + "px";
+	
+	// if (rect.x + rect.width > window.innerWidth) 
+		// element.style.left = parseFloat(element.style.left) - ((rect.x + rect.width) - window.innerWidth) - scrollbarWidth + "px";
+
+}
+
 function resetStyleProperty(el, name) {
 	
 	let props = [];
@@ -89,13 +186,6 @@ function findFixedElements(side, dist) {
 	
 }
 
-function getScrollBarWidth() {
-	return window.innerWidth - (document.documentElement.clientWidth || document.body.clientWidth);
-}
-
-function getScrollBarHeight() {
-	return window.innerHeight - (document.documentElement.clientHeight || document.body.clientHeight);
-}
 
 function makeDockable(el, options) {
 	
@@ -375,11 +465,11 @@ function makeDockable(el, options) {
 	// timer for better mousemove handling
 	let mouseDownStart = null;
 	
-	function moveStart(e) {
+	async function moveStart(e) {
 
 		// only iframes need zoom adjustment. Why?
-		if ( el.tagName === "IFRAME")
-			browser.runtime.sendMessage({action: "getZoom"}).then(z => o.zoom = z);
+	//	if ( el.tagName === "IFRAME")
+	//		await sendMessage({action: "getZoom"}).then(z => o.zoom = z);
 
 		mouseDownStart = Date.now();
 
@@ -458,11 +548,11 @@ function makeDockable(el, options) {
 		
 		let rect = el.getBoundingClientRect();
 
-		let _top = el.offsetTop - ( el.Y - e.y ) / o.zoom;
+		let _top = el.offsetTop - ( el.Y - e.y ) ;// o.zoom * 1.62;
 		if ( _top < 0 ) _top = 0;
 		if ( _top + rect.height > window.innerHeight - getScrollBarHeight() ) _top = window.innerHeight - rect.height;
 
-		let _left = el.offsetLeft - ( el.X - e.x ) / o.zoom;
+		let _left = el.offsetLeft - ( el.X - e.x ) ;// o.zoom* 1.62;
 		if ( _left < 0 ) _left = 0;
 		if ( _left + rect.width > window.innerWidth - getScrollBarWidth() ) _left = window.innerWidth - rect.width - getScrollBarWidth();
 
@@ -518,13 +608,13 @@ function addChildDockingListeners(handle, target_id, ignoreSelector) {
 
 		if ( ignoreTarget(e) ) return false;
 
-		if ( window.tilesDraggable ) return false;
+	//	if ( window.tilesDraggable ) return false;
 
 		handle.lastMouseDownCoords = {x: e.screenX, y:e.screenY}
 	});
 
 	window.addEventListener('mouseup', e => {
-		if ( e.which !== 1 ) return;
+		if ( e.button !== 0 ) return;
 
 		if ( !moving ) return;
 
@@ -555,26 +645,33 @@ function addChildDockingListeners(handle, target_id, ignoreSelector) {
 	});
 
 	handle.addEventListener('dblclick', e => {
-		if ( e.which !== 1 ) return;
+		if ( e.button !== 0 ) return;
 
 		if ( ignoreTarget(e) ) return false;
 
 		window.parent.postMessage({action: "handle_dock", target: target_id, e: {x: e.screenX, y: e.screenY}}, "*");
 	});
+
+	document.addEventListener('wheel', e => {
+		if ( e.ctrlKey) {
+			e.preventDefault();
+			window.parent.postMessage({action: "zoomFrame", target: target_id || null, delta: e.deltaY * -0.0025}, "*");
+		}
+	}, { passive: false });
 }
 
 function addParentDockingListeners(id, target_id) {
 
 	parentDockingListener = e => {
 
-		if ( e.data.target !== target_id ) return;
+		if ( e.data.target !== target_id) return;
 
 		let el = getShadowRoot().getElementById(id);
 
 		if ( !el ) return;
 		
-		let x = e.data.e.x;
-		let y = e.data.e.y;
+		let x = e.data.e?.x || 0;
+		let y = e.data.e?.y || 0;
 
 		switch ( e.data.action ) {
 			case "handle_dragstart":
@@ -591,6 +688,24 @@ function addParentDockingListeners(id, target_id) {
 				
 			case "handle_dock":
 				el.docking.toggleDock();
+				break;
+
+			case "zoomFrame":
+				let scale = parseFloat(el.style.getPropertyValue('--cs-custom-scale'));
+				scale+=e.data.delta
+
+				if ( scale < .25 || scale > 5 ) break;
+				el.style.setProperty('--cs-custom-scale', scale);
+
+				// set the correct zoom property
+				if ( id === "CS_sbIframe" )
+					userOptions.sideBar.scale = scale;
+				else if ( id === "CS_quickMenuIframe")
+					userOptions.quickMenuScale = scale;
+				else if ( id === "CS_findBarIframe")
+					userOptions.highLight.findBar.scale = scale;
+
+				sendMessage({action: "saveUserOptions", userOptions: userOptions, source: "dock zoomFrame"});
 				break;
 		}
 	}

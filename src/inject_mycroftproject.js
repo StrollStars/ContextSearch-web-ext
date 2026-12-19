@@ -1,23 +1,25 @@
 if ( window != top && window.location.hash === '#addtocontextsearch' ) {
 
-	browser.runtime.sendMessage({action: "getOpenSearchLinks", frame: true}).then( async oses => {
+	sendMessage({action: "getOpenSearchLinks", frame: true}).then( async oses => {
 
 		for ( ose of oses ) {
 
 			// skip default mycroftproject engine
 			if ( ose.href.endsWith('/opensearch.xml')) continue;
 
-			let xml_se = await browser.runtime.sendMessage({action: "openSearchUrlToSearchEngine", url: ose.href}).then( details => {
+			let xml_se = await openSearchUrlToSearchEngine(ose.href).then( details => {
 				return (!details) ? null : details.searchEngines[0];
 			});
 
-			return browser.runtime.sendMessage({action: "openCustomSearch", se: xml_se});
+			return sendMessage({action: "openCustomSearch", se: xml_se});
 		}
 	});
 }
 function showButtons() {
 
-	let links = document.querySelectorAll('a[href*="/install.html"]');
+	if ( window != top ) return;
+
+	let links = document.querySelectorAll('a[href*="/install-splash.php?"]');
 
 	links.forEach( link => {
 		let img = new Image();
@@ -25,13 +27,20 @@ function showButtons() {
 		img.className = 'icon';
 		img.style.marginRight = '4px';
 		img.style.cursor = 'pointer';
-		img.title = browser.i18n.getMessage("AddCustomSearch");
+		img.title = i18n("AddCustomSearch");
 
 		img.onclick = function(e) {
 			let iframe = document.createElement('iframe');
-			iframe.style.display = 'none';
-			document.body.appendChild(iframe);
+
 			iframe.src = link + "#addtocontextsearch";
+			iframe.style.display = 'none';
+
+			// injection into iframes needs triggering
+			iframe.onload = function() {
+				iframe.contentDocument.body.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}));
+			}
+
+			document.body.appendChild(iframe);
 		}
 
 		link.parentNode.insertBefore(img, link);

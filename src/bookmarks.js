@@ -25,7 +25,7 @@ class CSBookmarks {
 			});
 		}
 		
-		return browser.bookmarks.search({title: browser.i18n.getMessage("ContextSearchMenu")}).then( bookmarks => {
+		return browser.bookmarks.search({title: i18n("ContextSearchMenu")}).then( bookmarks => {
 
 			if (bookmarks.length === 0) return false;
 			return bookmarks[0];
@@ -93,9 +93,10 @@ class CSBookmarks {
 						return;
 					}
 					
-					let index = userOptions.searchEngines.findIndex( se => se.title === node.title);
+
+					let n = findNode(userOptions.nodeTree, se => se.title === node.title);
 					
-					if ( index === -1 && !node.url.startsWith("javascript") ) return;
+					if ( n && !node.url.startsWith("javascript") ) return;
 					
 					if ( node.url.startsWith("javascript") ) {
 						target.children.push({
@@ -111,7 +112,7 @@ class CSBookmarks {
 					target.children.push({
 						type: "searchEngine",
 						title: node.title,
-						id: userOptions.searchEngines[index].id
+						id: n.id
 					});
 				}
 				
@@ -182,6 +183,30 @@ class CSBookmarks {
 					node.children.forEach( child => traverse(child) );
 				
 				if ( CSBookmarks.getType(node) === 'bookmark' && node.url.startsWith("javascript") )
+					results.push(node);
+			}
+			
+			traverse(tree);
+			
+			return results;
+		});
+	}
+
+	static getAllSearchBookmarks() {
+		if (browser.bookmarks === undefined) return Promise.resolve("");
+		
+		return browser.bookmarks.getTree().then( tree => {
+			
+			tree = tree.shift();
+			
+			let results = [];
+			
+			function traverse(node) {
+
+				if ( CSBookmarks.getType(node) === 'folder' ) 
+					node.children.forEach( child => traverse(child) );
+				
+				if ( CSBookmarks.getType(node) === 'bookmark' && node.url.includes("%s") )
 					results.push(node);
 			}
 			

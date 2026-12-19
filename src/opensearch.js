@@ -1,4 +1,4 @@
-function replaceOpenSearchParams(options) {
+async function replaceOpenSearchParams(options) {
 	
 	// replace OpenSearch params
 	template 	= options.template || "";
@@ -7,22 +7,110 @@ function replaceOpenSearchParams(options) {
 	userdomain 	= options.domain || ""
 	
 	let domains = getDomains(url);
+
+	let sto = self.searchTermsObject || {};
+
+	// replace searchTermObject elements containing OR
+
+	// {((?:audio|linkText|frame|page|video|link|image|selection).*?)}
+
+// 	(() => {
+//   let obj = {
+//     link: "",
+//     linkText: "link text",
+//     image: "image.png",
+//     selection: "highlighted text"
+//   }
+ 
+//  let template = "{link|image|linkText} blah blah {image}";
+//  let rx = /{((?:audio|linkText|frame|page|video|link|image|selection).*?)}/g;
+//  var match;
+//  while ((match = rx.exec(template)) != null) {
+   
+//    console.log(match[1])
+   
+//    loop1: for ( let c of match[1].split('|') ) {
+//      if ( obj[c] ) { 
+//        template = template.replace(match[0], obj[c]);
+//        break loop1;
+//      }
+//    }
+   
+// }
+   
+//    console.log(template);
+ 
+// })();
 	
-	return template
-		.replace(/{searchTerms}|%s/g, searchterms)
-		.replace(/{count[\?]?}/g, "50")
-		.replace(/{startIndex[\?]?}/g, "1")
-		.replace(/{startPage[\?]?}/g, "1")
-		.replace(/{language[\?]?}/g, (navigator) ? navigator.language || navigator.userLanguage : "")
-		.replace(/{inputEncoding[\?]?}/g, (document) ? document.characterSet || "" : "")
-		.replace(/{outputEncoding[\?]?}/g, (document) ? document.characterSet || "" : "")
-		.replace(/{subdomain}/g, domains.subdomain || "")
-		.replace(/{domain}/g, domains.domain || "")
-		.replace(/{selectdomain}/g, userdomain || "")
-		.replace(/{.+?\?}/g,"") // optionals
-		.replace(/{moz:.+?}/g, "") // moz specific
-		.replace(/{url}/g, url)
-		.replace(/{.+?}/g, ""); // all others
+	template = template
+		.replace(/(?<!\^)(%sl|{searchterms})/g, s => searchterms.toLowerCase())
+		.replace(/(?<!\^)(%su|{SEARCHTERMS})/g, s => searchterms.toUpperCase())
+		.replace(/(?<!\^)(%s|{searchTerms})/g, searchterms)
+		.replace(/(?<!\^)(%ds|{subdomain})/g, domains.subdomain || "")
+		.replace(/(?<!\^)(%du|{selectdomain}|{userdomain})/g, userdomain || "")
+		.replace(/(?<!\^)(%d|{domain})/g, domains.domain || "")
+		.replace(/(?<!\^)(%u|{url})/g, url)
+		.replace(/(?<!\^)({page})/g, sto.page || "")
+		.replace(/(?<!\^)({frame})/g, sto.frame || "")
+		.replace(/(?<!\^)({audio})/g, sto.audio || "")
+		.replace(/(?<!\^)({selection})/g, sto.selection || "")
+		.replace(/(?<!\^)({image})/g, sto.image || "")
+		.replace(/(?<!\^)({link})/g, sto.link || "")
+		.replace(/(?<!\^)({linkText})/g, sto.linkText || "")
+		.replace(/(?<!\^)({video})/g, sto.video || "")
+		.replace(/(?<!\^)({count[\?]?})/g, "50")
+		.replace(/(?<!\^)({startIndex[\?]?})/g, "1")
+		.replace(/(?<!\^)({startPage[\?]?})/g, "1")
+		.replace(/(?<!\^)({language[\?]?})/g, (navigator) ? navigator.language || navigator.userLanguage : "")
+		.replace(/(?<!\^)({inputEncoding[\?]?})/g, (typeof document !== 'undefined' ) ? document.characterSet || "" : "")
+		.replace(/(?<!\^)({outputEncoding[\?]?})/g, (typeof document !== 'undefined' ) ? document.characterSet || "" : "")
+	//	.replace(/{.+?\?}/g,"") 	// optionals
+	//	.replace(/{moz:.+?}/g, "") 	// moz specific
+	//  .replace(/{.+?}/g, ""); 	// all others
+	;
+
+	if ( /(?<!\^)({clipboard}|%c)/.test(template)) {
+
+		// clipboard needs to be retreived from session storage from a previous user action
+		let clipboard = await CopyPaste.getSessionClipboard();
+		debug('clipboard', clipboard);
+		template = template.replace(/{clipboard}|%c/g, clipboard);
+	}
+
+	const csParams = [	
+		"%sl",
+		"{searchterms}",
+		"%su",
+		"{SEARCHTERMS}",
+		"%s",
+		"{searchTerms}",
+		"%ds",
+		"{subdomain}",
+		"%du",
+		"{selectdomain}",
+		"{userdomain}",
+		"%d",
+		"{domain}",
+		"%u",
+		"{url}",
+		"{page}",
+		"{frame}",
+		"{audio}",
+		"{selection}",
+		"(image}",
+		"{link}",
+		"{linkText}",
+		"{video}",
+		"%c",
+		"{clipboard}"
+	];
+
+	// remove prepended ^ from params
+	csParams.forEach(p => {
+		template = template.replace("^" + p, p);
+	});
+
+	return template;
 }
 
 function nameValueArrayToParamString(arr) {
@@ -88,9 +176,15 @@ function getDomains(url) {
 
 function getDomainPaths(_url) {
 
+	if ( !_url ) return [];
+
 	let url;
 	
 	if ( typeof _url === 'string' ) {
+
+		// skip data URIs
+		if ( _url.startsWith("data:")) return [];
+		
 		try {
 			url = new URL(_url);
 		} catch (error) {

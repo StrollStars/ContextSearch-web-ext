@@ -37,6 +37,7 @@ function addSearchProvider(url) {
 	img.style.width = "200px";
 	div.appendChild(img);
 	div.appendChild(document.createElement('hr'));
+
 	div.appendChild(document.createTextNode(browser.i18n.getMessage("addusingfirefoxsearchbar")));
 	
 	let cb = document.createElement('input');
@@ -48,12 +49,12 @@ function addSearchProvider(url) {
 	div.appendChild(document.createElement('br'));
 	div.appendChild(document.createElement('br'));
 	div.appendChild(cb);
-	div.appendChild(document.createTextNode(" Don't show this again"));
+	div.appendChild(document.createTextNode(browser.i18n.getMessage("dontShowAgain")));
 	
 	document.body.appendChild(div);
 	div.onclick = () => {
 		div.style.opacity = 0;
-		setTimeout(() => div.parentNode.removeChild(div), 500);
+		setTimeout(() => { if ( div && div.parentNode ) div.parentNode.removeChild(div); }, 500);
 	}
 	document.addEventListener('click', () => div.click(), {once: true});
 	div.getBoundingClientRect();

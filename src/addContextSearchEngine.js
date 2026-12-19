@@ -8,10 +8,10 @@ function formToSearchEngine() {
 	return {
 		"searchForm": form.searchform.value, 
 		"description": form.description.value,
-		"icon_url":form.iconURL.value,
+		"icon":form.iconURL.value,
 		"title":form.shortname.value,
-		"order":userOptions.searchEngines.length, 
-		"icon_base64String": imageToBase64(form.icon, userOptions.cacheIconsMaxSize), 
+		"order":findNodes(userOptions.nodeTree, n =>n.type === 'searchEngine').length, 
+		"iconCache": userOptions.cacheIcons ? imageToBase64(form.icon, userOptions.cacheIconsMaxSize) : "",
 		"method": form._method.value, 
 		"params": paramStringToNameValueArray(form.post_params.value), 
 		"template": form.template.value, 
@@ -23,7 +23,7 @@ function formToSearchEngine() {
 }
 
 function hasDuplicateName(name) {
-	return ( userOptions.searchEngines.find( se => se.title == name ) ) ? true : false;
+	return ( findNode( userOptions.nodeTree, n => n.title === name && n.type === 'searchEngine') ? true : false);
 }
 
 function expandElement(el) {
@@ -110,7 +110,7 @@ function addSearchEnginePopup(data) {
 	} else {
 		if (openSearchUrl) {
 
-			browser.runtime.sendMessage({action: "openSearchUrlToSearchEngine", url: openSearchUrl}).then( details => {
+			openSearchUrlToSearchEngine(openSearchUrl).then( details => {
 
 				if (!details) {
 					console.log('Cannot build search engine from xml. Missing values');
@@ -136,10 +136,10 @@ function addSearchEnginePopup(data) {
 	//setup buttons
 	document.getElementById('a_simple_moreOptions').onclick = function() {
 
-		if (isFirefox /* firefox */ )
+	//	if (isFirefox /* firefox */ )
 			showMenu('CS_customSearchDialogOptions');
-		else
-			showMenu('customForm');
+	//	else
+	//		showMenu('customForm');
 
 	}
 	
@@ -155,14 +155,14 @@ function addSearchEnginePopup(data) {
 		
 		// check if name exists and alert
 		if (hasDuplicateName(shortname)) {
-			el.querySelector('label').firstChild.textContent = browser.i18n.getMessage("NameExists");
+			el.querySelector('label').firstChild.textContent = i18n("NameExists");
 			el.querySelector('label').style.color = 'red';
 			input.style.borderColor = 'pink';
 			return;
 		}
 		
 		if (!shortname.trim()) {
-			el.querySelector('label').firstChild.textContent = browser.i18n.getMessage("NameInvalid");
+			el.querySelector('label').firstChild.textContent = i18n("NameInvalid");
 			el.querySelector('label').style.color = 'red';
 			input.style.borderColor = 'pink';
 			return;
@@ -171,11 +171,11 @@ function addSearchEnginePopup(data) {
 		document.getElementById('customForm').shortname.value = shortname;
 		let folder = simple.querySelector('[name="folder"]');
 
-		browser.runtime.sendMessage({action: "addContextSearchEngine", searchEngine: formToSearchEngine(), folderId: folder.value});
+		sendMessage({action: "addContextSearchEngine", searchEngine: formToSearchEngine(), folderId: folder.value});
 
 		if ( isFirefox /* firefox */) {
 			(async() => {
-				let exists = await browser.runtime.sendMessage({action: "getFirefoxSearchEngineByName", name: shortname});
+				let exists = await sendMessage({action: "getFirefoxSearchEngineByName", name: shortname});
 				
 				if ( exists ) {
 					closeCustomSearchIframe();
@@ -194,7 +194,12 @@ function addSearchEnginePopup(data) {
 
 					simpleImportHandler(url, true);
 				}
-				showMenu('simple_import');
+
+				// failing on newer versions of Firefox, so disabling for now
+				if ( false && userOptions.askToAddNewEngineToFirefox )
+					showMenu('simple_import');
+				else
+					closeCustomSearchIframe();
 			})();
 		} else {
 			closeCustomSearchIframe();
@@ -206,6 +211,8 @@ function addSearchEnginePopup(data) {
 	let s_folders = document.querySelectorAll('[name="folder"]');
 
 	let folders = findNodes(userOptions.nodeTree, n => n.type === "folder");
+
+	folders = folders.reverse();
 
 	s_folders.forEach( s_folder => {
 		folders.forEach(f => {
@@ -223,7 +230,7 @@ function addSearchEnginePopup(data) {
 		
 		let el = document.getElementById('simple_import');
 		
-		browser.runtime.sendMessage({action: "addSearchEngine", url:url});
+		sendMessage({action: "addSearchEngine", url:url});
 
 		el.style.pointerEvents = 'none';
 		el.querySelector('[name="yes"]').querySelector('img').src = '/icons/spinner.svg';
@@ -242,7 +249,7 @@ function addSearchEnginePopup(data) {
 				simple_confirm.querySelector('[name="no"]').onclick = function() {
 					
 					// remove the new engine
-					browser.runtime.sendMessage({action: "removeContextSearchEngine", id: userOptions.searchEngines[userOptions.searchEngines.length - 1].id});
+					sendMessage({action: "removeContextSearchEngine", id: ose.id});
 					
 					showMenu('simple_remove');
 					setTimeout(() => showMenu('customForm'), 1000);
@@ -274,6 +281,11 @@ function addSearchEnginePopup(data) {
 	document.getElementById('b_simple_error_no').onclick = function() {
 		closeCustomSearchIframe();
 	}
+
+	document.getElementById('askToAddNewEngineToFirefox').addEventListener('change', e => {
+		userOptions.askToAddNewEngineToFirefox = !e.target.checked;
+		sendMessage({action: "saveUserOptions", userOptions: userOptions});
+	});
 	
 	let form = document.getElementById('customForm');
 	
@@ -294,7 +306,7 @@ function addSearchEnginePopup(data) {
 	
 	if (form._method.value === "GET") {
 		
-		if (!template) form.template.innerText = browser.i18n.getMessage("TemplateMissingeMessage");
+		if (!template) form.template.innerText = i18n("TemplateMissingeMessage");
 		
 		form.template.innerText = se.template;
 
@@ -306,7 +318,7 @@ function addSearchEnginePopup(data) {
 	}
 
 	// data-type images are invalid, replace with generic favicon.ico
-	let favicon_url = (se.icon_url && !se.icon_url.startsWith("data")) ? se.icon_url : new URL(se.template).origin + "/favicon.ico";
+	let favicon_url = (se.icon && !se.icon.startsWith("data")) ? se.icon : new URL(se.template).origin + "/favicon.ico";
 
 	// Listen for updates to iconURL, replace img.src and disable sending OpenSearch.xml request until loaded
 	form.iconURL.addEventListener('change', ev => {
@@ -367,17 +379,17 @@ function addSearchEnginePopup(data) {
 		div.onclick = function() {
 			
 			if (!ose) {
-				alert(browser.i18n.getMessage("ErrorParsing").replace("%1", openSearchUrl));
+				alert(i18n("ErrorParsing").replace("%1", openSearchUrl));
 				return;
 			}
 			
 			if (hasDuplicateName(ose.title)) {
-				alert(browser.i18n.getMessage("EngineExists").replace("%1", ose.title));
+				alert(i18n("EngineExists").replace("%1", ose.title));
 				return;
 			}
 
-			browser.runtime.sendMessage({action: "addContextSearchEngine", searchEngine: ose}).then( response => {
-				console.log(response);
+			sendMessage({action: "addContextSearchEngine", searchEngine: ose}).then( response => {
+				debug(response);
 			});
 			
 			if ( isFirefox /* firefox */ ) {
@@ -398,15 +410,15 @@ function addSearchEnginePopup(data) {
 	
 	}
 	
-	if (isFirefox) {
+//	if (isFirefox) {
 		// Find Plugin listener
 		document.getElementById('CS_customSearchDialog_d_mycroftSearchEngine').onclick = function() {
 			listenForFocusAndPromptToImport();
-			window.open("http://mycroftproject.com/search-engines.html?name=" + _location.hostname, "_blank");
+			window.open("http://mycroftproject.com/search-engines.php?name=" + _location.hostname, "_blank");
 		}
 		document.getElementById('CS_customSearchDialog_d_mycroftSearchEngine').style.display = 'inline-block';
 		
-	}
+//	}
 	
 	// Form test
 	form.test.onclick = function() {
@@ -416,10 +428,10 @@ function addSearchEnginePopup(data) {
 	// Form cancel
 	form.cancel.onclick = function() {
 		
-		if ( isFirefox /* firefox */ )
+	//	if ( isFirefox /* firefox */ )
 			showMenu('CS_customSearchDialogOptions');
-		else
-			showMenu('simple');
+	//	else
+	//		showMenu('simple');
 	}
 
 	// Form submit
@@ -427,56 +439,54 @@ function addSearchEnginePopup(data) {
 		
 		// Check bad form values
 		if (form.shortname.value.trim() == "") {
-			alert(browser.i18n.getMessage("NameInvalid"));
+			alert(i18n("NameInvalid"));
 			return;
 		}
-		for (let se of userOptions.searchEngines) {
-			if (se.title == form.shortname.value) {
-				alert(browser.i18n.getMessage("EngineExists").replace("%1",se.title) + " " + browser.i18n.getMessage("EnterUniqueName"));
-				return;
-			}
+		if (nameExists(form.shortname.value)) {
+			alert(i18n("EngineExists").replace("%1",se.title) + " " + i18n("EnterUniqueName"));
+			return;
 		}
 		if (form.description.value.trim() == "") {
 			console.log('no description ... using title');
 			form.description.value = "no description for " + form.shortname.value;
-			//alert(browser.i18n.getMessage("DescriptionEmptyError"));
+			//alert(i18n("DescriptionEmptyError"));
 			//return;
 		}
 		if (form.description.value.length > 1024 ) {
-			alert(browser.i18n.getMessage("DescriptionSizeError"));
+			alert(i18n("DescriptionSizeError"));
 			return;
 		}
 		if (form.post_params.value.indexOf('{searchTerms}') === -1 && form.template.value.indexOf('{searchTerms}') === -1) {
-			if ( !confirm(browser.i18n.getMessage("TemplateIncludeError")))
+			if ( !confirm(i18n("TemplateIncludeError")))
 				return;
 		}
 		try {
 			let _url = new URL(form.template.value);
 		} catch (error) {
-			if ( !confirm(browser.i18n.getMessage("TemplateURLError") + ' (' + _location.origin + '...)') )
+			if ( !confirm(i18n("TemplateURLError") + ' (' + _location.origin + '...)') )
 				return;
 		}
 		// if (form.template.value.match(/^http/i) === null) {
-			// alert(browser.i18n.getMessage("TemplateURLError") + ' (' + _location.origin + '...)');
+			// alert(i18n("TemplateURLError") + ' (' + _location.origin + '...)');
 			// return;
 		// }
 		if (!/^http/i.test(form.searchform.value)) {
-			if ( !confirm(browser.i18n.getMessage("FormPathURLError") + ' (' + _location.origin + ')') )
+			if ( !confirm(i18n("FormPathURLError") + ' (' + _location.origin + ')') )
 				return;
 		}
 		if (!/^http/i.test(form.iconURL.value) || form.iconURL.value == "") {
-			if ( !confirm(browser.i18n.getMessage("IconURLError") + ' (' + _location.origin + '/favicon.ico)') )
+			if ( !confirm(i18n("IconURLError") + ' (' + _location.origin + '/favicon.ico)') )
 				return;
 		}
 		if (typeof form.icon.naturalWidth != "undefined" && form.icon.naturalWidth == 0) {
-			if ( !confirm(browser.i18n.getMessage("IconLoadError") + ' (' + form.iconURL.value + ')') )
+			if ( !confirm(i18n("IconLoadError") + ' (' + form.iconURL.value + ')') )
 				return;
 		}
 
-		let se = formToSearchEngine();
+		let _se = formToSearchEngine();
 
-		browser.runtime.sendMessage({action: "addContextSearchEngine", searchEngine: se, folderId: form.folder.value}).then( response => {
-	//		console.log(response);
+		sendMessage({action: "addContextSearchEngine", searchEngine: _se, folderId: form.folder.value}).then( response => {
+			debug(response);
 		});
 		
 		if ( isFirefox /* firefox */ ) {
@@ -486,7 +496,7 @@ function addSearchEnginePopup(data) {
 				simpleImportHandler(url, true);
 			}
 
-			let exists = await browser.runtime.sendMessage({action: "getFirefoxSearchEngineByName", name: form.shortname.value});
+			let exists = await sendMessage({action: "getFirefoxSearchEngineByName", name: form.shortname.value});
 			
 			if ( exists )
 				closeCustomSearchIframe();
@@ -525,9 +535,9 @@ function testOpenSearch(form) {
 		"queryCharset": form._encoding.value
 	};
 
-	let searchTerms = window.prompt(browser.i18n.getMessage("EnterSearchTerms"),"ContextSearch web-ext");
+	let searchTerms = window.prompt(i18n("EnterSearchTerms"),"ContextSearch web-ext");
 	
-	browser.runtime.sendMessage({"action": "testSearchEngine", "tempSearchEngine": tempSearchEngine, "searchTerms": searchTerms});
+	sendMessage({"action": "testSearchEngine", "tempSearchEngine": tempSearchEngine, "searchTerms": searchTerms});
 	
 }
 
@@ -536,12 +546,12 @@ function closeCustomSearchIframe() {
 	for (let el of document.getElementsByClassName('CS_menuItem')) {
 		el.style.maxHeight = '0px';
 	}
-	setTimeout(() => browser.runtime.sendMessage({action: "closeCustomSearch"}), 250);
+	setTimeout(() => sendMessage({action: "closeCustomSearch"}), 250);
 }
 
 async function listenForFocusAndPromptToImport() {
 
-	let hasBrowserSearch = await browser.runtime.sendMessage({action: "hasBrowserSearch"});
+	let hasBrowserSearch = await sendMessage({action: "hasBrowserSearch"});
 	
 	if (!hasBrowserSearch) {
 		console.error("This feature requires Firefox version 63+");
@@ -551,22 +561,24 @@ async function listenForFocusAndPromptToImport() {
 		return;
 	}
 
+	let oldEngineCount = await sendMessage({action: "checkForOneClickEngines"});
+
 	window.addEventListener('focus', async() => {
 
 		// look for new one-click engines
-		let newEngineCount = await browser.runtime.sendMessage({action: "checkForOneClickEngines"});
+		let newEngineCount = await sendMessage({action: "checkForOneClickEngines"});
 			
-		console.log('found ' + newEngineCount + ' new engines');
+		console.log('found ' + newEngineCount - oldEngineCount + ' new engine(s)');
 		
 		// do nothing if no engines added
-		if ( !newEngineCount ) return;
+		if ( !newEngineCount || newEngineCount <= oldEngineCount ) return;
 		
 		// show auto notification
 		showMenu('CS_notifyAutomaticUpdated');
 
 		let text = document.querySelector('[data-i18n="NewEngineImported"]');
 		
-		text.innerText = browser.i18n.getMessage("NewEngineImported", newEngineCount);
+		text.innerText = i18n("NewEngineImported", newEngineCount - oldEngineCount);
 			
 		// close iframe after x milliseconds
 		setTimeout(closeCustomSearchIframe, 2000);
@@ -618,33 +630,31 @@ document.addEventListener('DOMContentLoaded', () => {
 		return false;
 	}
 	
-	let i18n = document.querySelectorAll('[data-i18n]');
+	let i18ns = document.querySelectorAll('[data-i18n]');
 	
-	for (let el of i18n) {
+	for (let el of i18ns) {
 
 		let textNode = traverse(el);
 		
-		if (browser.i18n.getMessage(el.dataset.i18n))
-			textNode.nodeValue = browser.i18n.getMessage(el.dataset.i18n);
+		if (i18n(el.dataset.i18n))
+			textNode.nodeValue = i18n(el.dataset.i18n);
 	}
 	
 	let i18n_tooltips = document.querySelectorAll('[data-i18n_tooltip]');
 	
 	for (let el of i18n_tooltips) {
-		el.dataset.msg = browser.i18n.getMessage(el.dataset.i18n_tooltip + 'Tooltip');
+		el.dataset.msg = i18n(el.dataset.i18n_tooltip + 'Tooltip');
 	}
-	
-//	console.log(browser.i18n.getUILanguage());
-	
+		
 	var link = document.createElement( "link" );
-	link.href = browser.runtime.getURL('/_locales/' + browser.i18n.getUILanguage() + '/style.css');
+	link.href = browser.runtime.getURL('/_locales/' + i18n("LOCALE_FOLDER") + '/style.css');
 	link.type = "text/css";
 	link.rel = "stylesheet";
 	document.getElementsByTagName( "head" )[0].appendChild( link );
 	
 });
 
-browser.runtime.sendMessage({action: "getUserOptions"}).then( uo => {
+sendMessage({action: "getUserOptions"}).then( uo => {
 	userOptions = uo;
 });
 
@@ -655,7 +665,7 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 		document.dispatchEvent(new CustomEvent('getUserOptionsEvent', {
 				
 			// if search engines length has changed, true else false
-			detail: ( userOptions.searchEngines.length !== message.userOptions.searchEngines.length )
+			detail: ( findNodes(userOptions.nodeTree, n => n).length !== findNodes(message.userOptions.nodeTree, n => n).length)
 		}));
 		
 		userOptions = message.userOptions || {};
@@ -668,13 +678,13 @@ window.addEventListener("message", async e => {
 
 	// in case message is early
 	if ( !userOptions.nodeTree )
-		userOptions = await browser.runtime.sendMessage({action: "getUserOptions"});
+		userOptions = await sendMessage({action: "getUserOptions"});
 
 	if (e.data.action && e.data.action === "promptToSearch") {
 		let ok = document.getElementById('b_simple_search_ok');
 
 		ok.onclick = function() {
-			browser.runtime.sendMessage({action: "closeCustomSearch"});
+			sendMessage({action: "closeCustomSearch"});
 		}
 		showMenu('simple_search');
 	 } else
@@ -685,3 +695,11 @@ window.addEventListener("message", async e => {
 document.addEventListener('DOMContentLoaded', () => {
 	window.parent.postMessage({status: "complete"}, "*");
 });
+
+// set zoom attribute to be used for scaling objects
+// function setZoomProperty() {
+// 	document.documentElement.style.setProperty('--cs-zoom', window.devicePixelRatio);
+// }
+
+//setZoomProperty();
+//document.addEventListener('zoom', setZoomProperty);

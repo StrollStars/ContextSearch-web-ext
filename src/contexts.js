@@ -1,8 +1,16 @@
 const contexts = ["audio", "frame", "image", "link", "page", "selection", "video"];
-const contextCodes = [1,2,4,8,16,32,64];
-
+const contextCodes = { //[1,2,4,8,16,32,64];
+	audio: 1,
+	frame: 2,
+	image: 4,
+	link: 8,
+	page: 16,
+	selection: 32,
+	video: 64
+}
+	
 function getContextCode(t) {
-	return contextCodes[contexts.indexOf(t)]
+	return contextCodes[t];
 }
 
 function hasContext(contextText, contextCode) {
@@ -18,12 +26,11 @@ function filterContexts(root, context) {
 
 	let filteredNodeTree = JSON.parse(JSON.stringify(root));
 
-	traverseNodesDeep(filteredNodeTree, ( node, parent ) => {
+	traverseNodes(filteredNodeTree, ( node, parent ) => {
 
 		if ( node.type === 'searchEngine' ) {
-			let se = userOptions.searchEngines.find( _se => _se.id === node.id );
-			let _contexts = node.contexts || se.contexts;
-			if ( se && (!_contexts || !hasContext(context, _contexts)) )
+			let _contexts = node.contexts;
+			if ( node && (!_contexts || !hasContext(context, _contexts)) )
 				return removeNode( node, parent );
 		}
 
@@ -39,6 +46,9 @@ function filterContexts(root, context) {
 			if ( parent ) return removeNode( node, parent );
 
 	});
+
+	if ( userOptions.removeConsecutiveSeparators )
+		removeConsecutiveSeparators(filteredNodeTree);
 
 	return filteredNodeTree;
 }

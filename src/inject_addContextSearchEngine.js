@@ -1,46 +1,18 @@
 // listen for right-mousedown and enable Add Custom Search menu item if no text is selected
-function inputAddCustomSearchHandler(input) {
-	
-	// input.addEventListener('focus', e => {
-	// 	browser.runtime.sendMessage({action: "enableAddCustomSearchMenu"});
-	// });
-	
-	input.addEventListener('mousedown', ev => {
+document.addEventListener('mousedown', ev => {
 
-		if (
-			ev.which !== 3
-			|| getSelectedText(input)
-			|| input.ownerDocument.defaultView != top
-		) {
-			browser.runtime.sendMessage({action: "disableAddCustomSearchMenu"});
-			return;
-		}
+	if (
+		ev.button !== 2
+		|| getSelectedText(ev.target)
+		|| ev.target.ownerDocument.defaultView != top
+		|| !isTextBox(ev.target)
+	) {
+		return sendMessage({action: "disableAddCustomSearchMenu"});
+	}
 
-		browser.runtime.sendMessage({action: "enableAddCustomSearchMenu"});
+	sendMessage({action: "enableAddCustomSearchMenu"});
 
-	});
-}
-
-// Add Custom Search listener
-document.querySelectorAll('input,textarea').forEach( input => inputAddCustomSearchHandler(input) );
-
-// Add listener for dynamically added inputs
-var CS_observer = new MutationObserver( mutationsList => {
-	for(var mutation of mutationsList) {
-        if (mutation.type == 'childList') {
-			for (let node of mutation.addedNodes) {
-
-				if (node.nodeName === "INPUT")
-					inputAddCustomSearchHandler(node);
-				else if ( node.nodeType === 1 )
-					node.querySelectorAll('input').forEach( _node => inputAddCustomSearchHandler(_node) );
-
-			}
-        }
-    }
 });
-
-CS_observer.observe(document.body, {childList: true, subtree: true});
 
 browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
@@ -54,7 +26,7 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 				}
 			
-				if ( !message.se && !window.document.querySelector("input:focus,textarea:focus") && !message.searchEngine ) {
+				if ( !message.se && !window.document.querySelector("input:focus, textarea:focus, [contenteditable='true']:focus") && !message.searchEngine ) {
 					console.log("no focused input found");
 					return;
 				}
@@ -62,10 +34,14 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 				var iframe = document.createElement('iframe');
 				iframe.id = "CS_customSearchIframe";
 				
-				if (document.getElementById(iframe.id)) return;
+				if (getShadowRoot().getElementById(iframe.id)) return;
 				
-				iframe.src = browser.runtime.getURL('/customSearch.html');
-				document.body.appendChild(iframe);
+				iframe.src = browser.runtime.getURL('/addContextSearchEngine.html');
+				
+				getShadowRoot().appendChild(iframe);
+
+				// blur the background
+				document.body.classList.add('CS_blur');
 				
 				// reflow trick
 				iframe.getBoundingClientRect();
@@ -81,13 +57,13 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 					if (e.data.status !== 'complete') return;
 
 					if ( message.se ) {
-						iframe.contentWindow.postMessage({searchEngine: message.se, openSearchUrl: os_href, location: window.location.href, useOpenSearch: true}, browser.runtime.getURL('/customSearch.html'));
+						iframe.contentWindow.postMessage({searchEngine: message.se, openSearchUrl: os_href, location: window.location.href, useOpenSearch: true}, browser.runtime.getURL('/addContextSearchEngine.html'));
 						return true;
 					}
 					
 					if (message.useOpenSearch) { // openCustomSearch called by page_action
 
-						browser.runtime.sendMessage({action: "openSearchUrlToSearchEngine", url: os_href}).then( details => {
+						openSearchUrlToSearchEngine(os_href).then( details => {
 
 							if (!details) {
 								console.log('Cannot build search engine from xml. Missing values');
@@ -95,14 +71,14 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 							}
 						
 							let se = details.searchEngines[0];
-							iframe.contentWindow.postMessage({searchEngine: se, openSearchUrl: os_href, location: window.location.href, useOpenSearch: true}, browser.runtime.getURL('/customSearch.html'));
+							iframe.contentWindow.postMessage({searchEngine: se, openSearchUrl: os_href, location: window.location.href, useOpenSearch: true}, browser.runtime.getURL('/addContextSearchEngine.html'));
 
 						});
 					} else { // openCustomSearch called by context menu on FORM
 	
 						let formdata = getFormData();
 
-						browser.runtime.sendMessage({action: "dataToSearchEngine", formdata: formdata}).then( result => {
+						sendMessage({action: "dataToSearchEngine", formdata: formdata}).then( result => {
 							
 							// use supplied search engine or get from focused form
 							let se = message.searchEngine || result.searchEngines[0];
@@ -113,7 +89,7 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 								
 								function inputHandler() {
 									if (!input.value) return;
-									browser.runtime.sendMessage({action: "executeTestSearch", searchTerms: input.value, badSearchEngine: se});
+									sendMessage({action: "executeTestSearch", searchTerms: input.value, badSearchEngine: se});
 								}
 
 								// capture ENTER event in case form executes before 'change' event
@@ -124,16 +100,16 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 									// remove the change handler to prevent duplicate test search
 									input.removeEventListener('change', inputHandler);
 									
-									browser.runtime.sendMessage({action: "executeTestSearch", searchTerms: input.value, badSearchEngine: se});
+									sendMessage({action: "executeTestSearch", searchTerms: input.value, badSearchEngine: se});
 								});
 								
 								// input change likely means search performed
 								input.addEventListener('change', inputHandler);
 
-								iframe.contentWindow.postMessage({action: "promptToSearch"}, browser.runtime.getURL('/customSearch.html'));
+								iframe.contentWindow.postMessage({action: "promptToSearch"}, browser.runtime.getURL('/addContextSearchEngine.html'));
 								
 							} else {
-								iframe.contentWindow.postMessage({searchEngine: se, openSearchUrl: os_href, location: window.location.href}, browser.runtime.getURL('/customSearch.html'));
+								iframe.contentWindow.postMessage({searchEngine: se, openSearchUrl: os_href, location: window.location.href}, browser.runtime.getURL('/addContextSearchEngine.html'));
 							}
 						});
 					}
@@ -144,8 +120,10 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 				break;
 			
 			case "closeCustomSearch":
-				var iframe = document.getElementById("CS_customSearchIframe");
+				var iframe = getShadowRoot().getElementById("CS_customSearchIframe");
 				iframe.style.opacity = 0;
+
+				document.body.classList.remove('CS_blur');
 				
 				// remove after transition effect completes
 				setTimeout(() => iframe.parentNode.removeChild(iframe), 250);
@@ -177,16 +155,13 @@ function getFormData() {
 	if (osLink !== null) S.openSearchHref = osLink.href || "";
 
 	// Look for favicons
-	let favicon_link = document.querySelector('link[rel="icon"]') 
-		|| document.querySelector('link[rel="shortcut icon"]') 
-		|| document.querySelector('link[rel="apple-touch-icon"]');
-		
-	S.favicon_href = "";	
-	if (favicon_link !== null) S.favicon_href = favicon_link.href || "";
+	let favicon_links = getHeaderFavicons();
+
+	S.favicon_href = favicon_links.length ? favicon_links[0] : "";
 
 	S.href = window.location.href;
 
-	var E = window.document.querySelector("input:focus");
+	var E = window.document.querySelector("input:focus, textarea:focus, [contenteditable='true']:focus");
 
 	// query parameter has name & form? ...
 	if ( E && E.name && E.form ) {

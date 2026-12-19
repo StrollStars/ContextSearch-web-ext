@@ -1,4 +1,4 @@
-function addResizeWidget(el, options) {
+function ResizeWidget(el, options) {
 	
 	let o = {
 		tileSize: {},
@@ -8,6 +8,7 @@ function addResizeWidget(el, options) {
 		onDrop: function() {},
 		columns: 0,
 		rows: 0,
+		snapToGrid: false,
 		isResizing: false,
 		allowHorizontal: true,
 		allowVertical: true,
@@ -35,9 +36,9 @@ function addResizeWidget(el, options) {
 		
 		resizeWidget = document.createElement('div');
 		resizeWidget.className = 'CS_resizeWidget';
-		resizeWidget.title = browser.i18n.getMessage('resize');
+		resizeWidget.title = i18n('resize');
 
-		getShadowRoot().appendChild(resizeWidget);
+		getShadowRoot().insertBefore(resizeWidget, getShadowRoot().firstChild);
 
 		resizeWidget.options = o;
 		resizeWidget.setPosition = positionResizeWidget;
@@ -49,16 +50,16 @@ function addResizeWidget(el, options) {
 
 			let startSize = {columns: o.columns, rows: o.rows};
 			
-			document.body.appendChild(overDiv);
+			getShadowRoot().appendChild(overDiv);
 
 			el.style.transition = 'none';
-			el.style.borderWidth = '2px';
-			el.style.borderStyle = 'dashed';
+			//el.style.borderWidth = '2px';
+			//el.style.borderStyle = 'dashed';
 			
 			resizeWidget.style.transition = 'none';
 
-			// lower the quick menu in case zIndex = MAX
-			el.style.zIndex = window.getComputedStyle(el).zIndex - 1;
+			// lower iframe in case zIndex = MAX
+			el.style.zIndex = window.getComputedStyle(overDiv).zIndex - 1;
 
 			// match grid to tile size after scaling
 			let stepX = el.getBoundingClientRect().width / el.offsetWidth * o.tileSize.width;
@@ -88,9 +89,9 @@ function addResizeWidget(el, options) {
 				// size less than 1 do nothing
 			//	if ( startSize.columns + colsMod <= 0 || startSize.rows + rowsMod <= 0 ) return;
 
-				// ignore repeat drag events
-			//	if ( mostRecentModSize.columns === colsMod && mostRecentModSize.rows === rowsMod )
-				//	return;
+				// snap
+				if ( o.snapToGrid && mostRecentModSize.columns === colsMod && mostRecentModSize.rows === rowsMod )
+					return;
 
 				o.columns = startSize.columns + colsMod;
 				o.rows = startSize.rows + rowsMod;
@@ -120,11 +121,13 @@ function addResizeWidget(el, options) {
 				
 				// clear resize styling
 				el.style.transition = null;
-				el.style.borderWidth = null;
-				el.style.borderStyle = null;
 				el.style.zIndex = null;
 				
 				resizeWidget.style.transition = null;
+
+				if ( o.columns < 1 ) {
+					o.columns = Math.floor(el.getBoundingClientRect() * window.devicePixelRatio / o.tileSize.width);
+				}
 				
 				o.onDrop(o);
 				

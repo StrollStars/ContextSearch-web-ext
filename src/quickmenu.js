@@ -1,23 +1,26 @@
 var userOptions = {};
 
-//const optionsPage = top.location.href.startsWith(browser.runtime.getURL('options.html'));
+var noMinimumWidth = false;
 
 const getVisibleTiles = el => el.querySelectorAll('.tile:not([data-hidden="true"]):not([data-morehidden="true"])');
 
-async function makeFrameContents() {
+async function makeFrameContents(o) {
 
-	let qmo = await browser.runtime.sendMessage({action: "getTabQuickMenuObject"});
+	document.body.style.transition = 'none';
+	document.body.style.opacity = 0;
+	document.body.offsetWidth;
+	document.body.style.transition = null;
 
-	let qme = await makeQuickMenu({type: "quickmenu", singleColumn: userOptions.quickMenuUseOldStyle, contexts:qmo.contexts});
+	if ( o.node ) noMinimumWidth = true;
+
+	let qm = await makeQuickMenu(Object.assign({type: "quickmenu", singleColumn: userOptions.quickMenuDefaultView === 'text'}, o));
 
 	let old_qme = document.getElementById('quickMenuElement');
 	
 	if (old_qme) old_qme.parentNode.removeChild(old_qme);
 
-	document.body.appendChild(qme);
+	document.body.appendChild(qm);
 	
-	qm = qme;
-
 	if ( userOptions.quickMenuToolsPosition === 'bottom' && userOptions.quickMenuToolsAsToolbar )	
 		document.body.appendChild(toolBar);
 	
@@ -33,21 +36,21 @@ async function makeFrameContents() {
 	[tb, mb].forEach(el => el.classList.add('hide'));
 
 	// override layout
-	setLayoutOrder(userOptions.quickMenuDomLayout);
+	setLayoutOrder(o.layout || userOptions.quickMenuDomLayout);
 
 	// get proper sizing for opening position
-	setMenuSize();
+	setMenuSize(o);
 
 	document.getElementById('closeButton').addEventListener('click', e => {
-		browser.runtime.sendMessage({action: "closeQuickMenuRequest"});
+		sendMessage({action: "closeQuickMenuRequest"});
 	});
 
 	document.dispatchEvent(new CustomEvent('quickMenuIframePreLoaded'));
-	
-	await browser.runtime.sendMessage({
+
+	await sendMessage({
 		action: "quickMenuIframeLoaded", 
 		size: {
-			width: qm.getBoundingClientRect().width,
+			width: Math.ceil(qm.getBoundingClientRect().width), // chrome had scrollbars
 			height: document.body.getBoundingClientRect().height
 		},
 		resizeOnly: false,
@@ -73,44 +76,106 @@ async function makeFrameContents() {
 	
 	document.dispatchEvent(new CustomEvent('quickMenuIframeLoaded'));
 
-	tileSlideInAnimation(.3, .15, .5);
+	// cascading folders
+	document.addEventListener('document_click', e => {
+		
+		if ( e.target.closest && e.target.closest('.tile') ) return;
+		
+		sendMessage({ action: "closeAllFolders", sendMessageToTopFrame: true});
+	});
 
+	tileSlideInAnimation(.3, .15, .5);
+	document.body.style.opacity = null;
+}
+
+async function makeFolderContents(node) {
+
+	// disable some unused handlers 
+	window.toolsHandler = () => null;
+	window.createToolsArray = () => [];
+
+	noMinimumWidth = true;
+
+	let _singleColumn = node.displayType === "text" || userOptions.quickMenuDefaultView === "text";
+
+	await makeQuickMenu({type: "quickmenu", singleColumn: _singleColumn});
+
+	// remove everything
+	document.querySelectorAll('BODY > DIV').forEach(el => el.parentNode.removeChild(el));
+
+	setParents(node);
+
+	let nodeRef = findNode(root, n => n.id === node.id) || node;
+
+	// check for siteSearch folders
+	if ( node.type === "folder" && (nodeRef.type === "siteSearchFolder" || nodeRef.type === 'searchEngine' ) ) {
+		nodeRef = node;
+	}
+	
+	qm = await quickMenuElementFromNodeTree(nodeRef, true);
+
+	// fix layout
+	qm.removeBreaks();
+	qm.insertBreaks();
+
+	document.body.appendChild(qm);
+
+	document.dispatchEvent(new CustomEvent('updatesearchterms'));
+
+	await sendMessage({
+		action: "quickMenuIframeFolderLoaded", 
+		size: {
+			width: qm.getBoundingClientRect().width,
+			height: document.body.getBoundingClientRect().height,//qm.getBoundingClientRect().height
+		},
+		resizeOnly: false,
+		tileSize: qm.getTileSize(),
+		tileCount: qm.querySelectorAll('.tile:not([data-hidden])').length,
+		columns: qm.columns,
+		singleColumn: qm.singleColumn,
+		sendMessageToTopFrame: true,
+		folder:JSON.parse(JSON.stringify(node))
+	});
+
+	setDraggable();
 }
 
 var maxHeight = Number.MAX_SAFE_INTEGER;
+var menuScale = 1;
 
-function setMenuSize(o) {
-	o = o || {};
+function setMenuSize(o = {}) {
+
+	debug(o);
 
 	maxHeight = o.maxHeight || maxHeight;
+	menuScale = o.menuScale || menuScale;
 
 	let tileSize = qm.getTileSize();
 
-//	qm.style.minWidth = ( getVisibleTiles(qm).length < 3 ) ? 3 * tileSize.width + "px" : null;
-
-	qm.style.transition = 'none';
-	document.body.style.transition = 'none';
+	document.body.style.setProperty("--user-transition", "none");
 	let rows = qm.insertBreaks();
 
 	let currentHeight = qm.style.height || qm.getBoundingClientRect().height + "px" || 0;
 
-	qm.style.height = null;
+	qm.style.minWidth = null;
+	qm.style.height = 'auto';
 	qm.style.overflow = null;
 	qm.style.width = null;
-	document.body.style.width = '9999px';
+	document.body.style.width = window.outerWidth + "px";
 	document.body.style.height = maxHeight + "px";
 
-	document.documentElement.style.setProperty('--iframe-body-width', qm.getBoundingClientRect().width + "px");
+	// prevent the menu from shriking below minimum columns width
+	if ( !qm.singleColumn /*&& qm.columns < userOptions.quickMenuColumnsMinimum*/ && !noMinimumWidth) {
+		let minWidth = tileSize.rectWidth * (Math.min(userOptions.quickMenuColumnsMinimum, userOptions.quickMenuColumns)) - (tileSize.width - tileSize.rectWidth) / 2;
+		
+		if ( qm.getBoundingClientRect().width < minWidth && !isChildWindow() )
+			qm.style.minWidth = minWidth + "px";
+	}
+
+	document.documentElement.style.setProperty('--iframe-body-width',  qm.getBoundingClientRect().width + "px");
 	
 	if ( !o.more && !o.move ) {
-		let toolBarMore = toolBar.querySelector('[data-type="more"], [data-type="less"]');
-		toolBar.querySelectorAll('[data-hidden="true"]').forEach( t => {
-			unhideTile(t);
-		});
-
-		if ( toolBarMore ) toolBar.removeChild(toolBarMore);
-
-		makeContainerMore(toolBar, userOptions.quickMenuToolbarRows);
+		toolsBarMorify();
 
 		// qm.querySelectorAll('group').forEach( g => {
 		// 	if ( g.style.display != 'block') return;
@@ -120,27 +185,11 @@ function setMenuSize(o) {
 		// })
 	}
 
-	//if ( !o.more ) makeContainerMore(toolBar, 1, false);
+	let allOtherElsHeight = getAllOtherHeights(true);
 
-	let allOtherElsHeight = getAllOtherHeights();
-
-	if ( o.lockResize )
-		qm.style.height = currentHeight;
-	else if ( o.suggestionsResize ) 
-		qm.style.height = qm.getBoundingClientRect().height + "px";
-	else if ( o.openFolder || o.toggleSingleColumn ) 
-		qm.style.height = Math.min( qm.getBoundingClientRect().height, maxHeight - allOtherElsHeight ) + "px"; // site search flex
-	else if ( o.more ) 
-		qm.style.height = qm.getBoundingClientRect().height + "px";	
-	else if ( o.widgetResize ) {
-		qm.style.height = tileSize.height * o.rows + "px";
-		// qm.style.width = tileSize.width * o.columns + "px";
-	}
-	else
-		qm.style.height = Math.max( tileSize.height, Math.min(qm.getBoundingClientRect().height, (window.innerHeight || maxHeight) - allOtherElsHeight) ) + "px";
-	
-	if ( qm.getBoundingClientRect().height > maxHeight - allOtherElsHeight )
+	if ( qm.getBoundingClientRect().height + allOtherElsHeight > maxHeight ) {
 		qm.style.height = Math.ceil(maxHeight - allOtherElsHeight) + "px";
+	}
 
 	let scrollbarWidth = qm.offsetWidth - qm.clientWidth; // account for fractions
 
@@ -151,14 +200,20 @@ function setMenuSize(o) {
 
 	qm.removeBreaks();
 
-	qm.style.transition = null;
-	document.body.style.transition = null;
+	// chrome showing scrollbars unless overflow is disabled when first shown
+	if ( !scrollbarWidth ) {
+		qm.style.overflow = 'hidden';
+		setTimeout(() => qm.style.overflow = null, 1);
+	}
+
+	document.body.style.setProperty("--user-transition", null);
 
 	return rows;
 }
 
-function resizeMenu(o) {
-	o = o || {};
+function resizeMenu(o = {}) {
+
+	debug('resizeMenu');
 
 	let scrollTop = qm.scrollTop;
 	let sgScrollTop = sg.scrollTop;
@@ -187,29 +242,28 @@ function resizeMenu(o) {
 	sg.scrollTop = sgScrollTop;
 
 	window.parent.postMessage({
-		action: "quickMenuResize",
+		action: "resizeIframe",
 		size: {
 			width: qm.getBoundingClientRect().width, 
-			height: Math.ceil(document.body.getBoundingClientRect().height) // account for fractions
+			height: document.body.scrollHeight//Math.ceil(document.body.getBoundingClientRect().height) // account for fractions
 		},
 		singleColumn: qm.singleColumn,
 		tileSize: tileSize,
 		tileCount: qm.querySelectorAll('.tile:not([data-hidden="true"])').length,
 		columns: qm.columns,
-		rows: rows
+		rows: rows,
+		windowId: qm.rootNode.id
 	}, "*");
 }
 
 function closeMenuRequest(e) {
 
 	if ( userOptions.quickMenuCloseOnClick && !quickMenuObject.locked ) {
-		browser.runtime.sendMessage({action: "closeQuickMenuRequest", eventType: (e.key === "Escape" ? "esc" : "click_quickmenutile") });
+		sendMessage({action: "closeQuickMenuRequest", eventType: (e.key === "Escape" ? "esc" : "click_quickmenutile") });
 	}
 }
 
-function toolsHandler(o) {
-
-	o = o || {};
+function toolsHandler(o = {}) {
 
 	let hideEmptyGroups = moreTile => {
 		qm.querySelectorAll('GROUP').forEach(g => {
@@ -219,12 +273,13 @@ function toolsHandler(o) {
 		})
 	}
 
+	// remove the button for maximizing the qm
 	let moreTileID = userOptions.nodeTree.id;
 	let moreTile = qm.querySelector(`[data-parentid="${moreTileID}"]`);
-	
 	if ( moreTile ) moreTile.parentNode.removeChild( moreTile );
 	
-	if ( ! userOptions.quickMenuToolsAsToolbar && qm.rootNode.parent ) return; // has parent = subfolder
+	// has parent = subfolder. Don't show tools
+	if ( ! userOptions.quickMenuToolsAsToolbar && qm.rootNode.parent ) return; 
 	
 	let position = userOptions.quickMenuToolsPosition;
 	
@@ -254,8 +309,6 @@ function toolsHandler(o) {
 	qm.insertBreaks(o.columns);
 
 	let rows = o.rows || ( qm.singleColumn ? userOptions.quickMenuRowsSingleColumn : userOptions.quickMenuRows );
-
-	//if ( optionsPage ) rows = Number.MAX_SAFE_INTEGER;
 
 	let lastBreak = qm.getElementsByTagName('br').item(rows - 1);
 
@@ -324,21 +377,12 @@ function toolsHandler(o) {
 		unhideTile(moreTile);
 	}
 }
-	
-document.addEventListener("DOMContentLoaded", async () => {
-
-	userOptions = await browser.runtime.sendMessage({action: "getUserOptions"});
-		
-	setTheme()
-		.then(setUserStyles)
-		.then(makeFrameContents);
-});
 
 // prevent context menu when using right-hold
-function preventContextMenu(e) { if ( e.which === 3 ) e.preventDefault(); }		
+function preventContextMenu(e) { if ( e.button === 2 ) e.preventDefault(); }		
 document.addEventListener('contextmenu', preventContextMenu);
 document.addEventListener('mousedown', function rightMouseDownHandler(e) {
-	if ( e.which !== 3 ) return;
+	if ( e.button !== 2 ) return;
 	document.removeEventListener('contextmenu', preventContextMenu);
 	document.removeEventListener('mousedown', rightMouseDownHandler);
 });
@@ -367,6 +411,7 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 				// send event to OpenAsLink tile to enable/disable
 				document.dispatchEvent(new CustomEvent('updatesearchterms'));
+
 				break;
 				
 			case "focusSearchBar":
@@ -378,6 +423,10 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 				sb.focus();
 
+				break;
+
+			case "rebuildMenus":
+				rebuildMenu();
 				break;
 		}
 	}
@@ -392,7 +441,7 @@ function setLockToolStatus() {
 window.addEventListener('message', async e => {
 
 	switch (e.data.action) {
-		case "rebuildQuickMenu":
+		case "rebuildQuickMenu": {
 			userOptions = e.data.userOptions;	
 			qm.columns = qm.singleColumn ? 1 : e.data.columns;
 
@@ -401,6 +450,7 @@ window.addEventListener('message', async e => {
 			toolsHandler(o);
 			resizeMenu(o);
 			break;
+		}
 			
 		case "resizeMenu":
 			resizeMenu(e.data.options);
@@ -423,13 +473,30 @@ window.addEventListener('message', async e => {
 			break;
 
 		case "editEnd":
-			QMtools.find(t => t.name === "edit").action({forceOff: true});
+			QMtools["edit"].action({forceOff: true});
 			break;
 
 		case "openFolder":
 			qm = await quickMenuElementFromNodeTree(e.data.folder || userOptions.nodeTree);
 			resizeMenu({openFolder: true});
-			break;		
+			break;
+
+		case "openFolderNew":
+
+			userOptions = await sendMessage({action: "getUserOptions"});
+
+			setTheme()
+				.then(setUserStyles)
+				.then(() => makeFolderContents(e.data.folder));
+			break;
+
+		case "openMenu":
+			userOptions = await sendMessage({action: "getUserOptions"});
+		
+			setTheme()
+				.then(setUserStyles)
+				.then(() => makeFrameContents(e.data));
+			break;
 	}
 });
 
@@ -443,17 +510,20 @@ document.body.addEventListener('dblclick', e => {
 	e.stopImmediatePropagation();
 });
 
-// addChildDockingListeners(mb, "quickMenu");
-addChildDockingListeners(document.body, "quickMenu", "#searchBarContainer > *");
+addChildDockingListeners(mb, "quickMenu", "#searchBarContainer > *");
 
 // drag overdiv listener for chrome
 window.addEventListener("message", e => {
-	if ( !e.data.drop ) return;
-	let el = document.elementFromPoint(e.data.offsetX, e.data.offsetY);
+	if ( e.data.eventType && e.data.eventType === 'drop' ) {
+		let el = document.elementFromPoint(e.data.offsetX, e.data.offsetY);
 
-	// dispatch both to fool timer
-	el.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}));
-	el.dispatchEvent(new MouseEvent('mouseup', {bubbles: true}));
+		// dispatch both to fool timer
+		['mousedown', 'mouseup'].forEach( eventType => {
+			el.dispatchEvent(new MouseEvent(eventType, {bubbles: true}));
+		})
+	}
 });
 
 // initOptionsBar();
+
+Shortcut.addShortcutListener();

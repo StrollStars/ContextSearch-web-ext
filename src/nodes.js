@@ -1,23 +1,3 @@
-function findNodes(tree, callback) {
-		
-	let results = [];
-	
-	function _traverse(node, parent) {
-		
-		if ( callback(node, parent) ) results.push(node);
-		
-		if (node && node.children) {
-			for (let child of node.children) {
-				_traverse(child, node);
-			}
-		}
-	}
-	
-	_traverse(tree, null);
-	 
-	return results;
-}
-
 function findNode(tree, callback) {
 	
 	function _traverse(node, parent) {
@@ -37,7 +17,26 @@ function findNode(tree, callback) {
 	return _traverse(tree, null);
 }
 
-function traverseNodesDeep(tree, callback) {
+function findNodes(tree, callback) {
+		
+	let results = [];
+	
+	function _traverse(node, parent) {
+				
+		if (node && node.children) {
+			for ( let i=node.children.length-1;i>=0;i--)
+				_traverse(node.children[i], node);
+		}
+
+		if ( callback(node, parent) ) results.push(node);
+	}
+	
+	_traverse(tree, null);
+	 
+	return results;
+}
+
+function traverseNodes(tree, callback) {
 			
 	function _traverse(node, parent) {
 				
@@ -83,32 +82,40 @@ function removeNode(node, parent) {
 	parent.children.splice(parent.children.indexOf(node), 1);
 }
 
-function repairNodeTree(tree) {
+function sortNode(node, options = {}) {
+	let nodeCopy = JSON.parse(JSON.stringify(node));
+
+	const sortChildren = n => {
+
+		if ( !n.children ) return;
+
+		n.children.sort((a,b) => (a.title || "").localeCompare( (b.title || ""), undefined, {sensitivity: "base"}));
+
+		if ( options.sortFoldersTop ) {
+			n.children.sort((a,b) => {
+				if (a.type === 'folder' && b.type !== 'folder') return -1;
+				else if (a.type !== 'folder' && b.type === 'folder' ) return 1;
+				else return 0;
+			});
+		}
+
+	}
+
+	if ( options.sortSubfolders ) {
+		traverseNodes(nodeCopy, n => {
+			sortChildren(n);
+		});
+	} else {
+		sortChildren(nodeCopy);
+	}
+
+	return nodeCopy;
+}
+
+function repairNodeTree(tree, hide) {
 	
 	let repaired = false;
 	
-	// append orphans
-	for (let se of userOptions.searchEngines) {
-
-		if (!se.id || findNodes(tree, node => node.id === se.id).length === 0) {
-			
-			repaired = true;
-			
-			if (!se.id) {
-				console.log(se.title + ' has no id. Generating...');
-				se.id = gen();
-			}
-			
-			console.log(se.id + " is not in node tree. Appending ...");
-			tree.children.push({
-				id: se.id,
-				type: "searchEngine",
-				hidden: true,
-				title: se.title
-			});
-		}
-	}
-
 	let nodesToRemove = findNodes(tree, (node, parent) => {
 		
 		if ( !node ) {
@@ -117,16 +124,12 @@ function repairNodeTree(tree) {
 			return true;
 		}
 
-		if ( node.type === 'searchEngine' && !userOptions.searchEngines.find( se => se.id === node.id ) ) {
-			node.parent = parent;
-			console.log('removing dead search engine node ' + node.title);
-			return true;	
-		}
-
 		if ( node.type === 'siteSearchFolder') {
-			node.parent = parent;
-			console.log('removing siteSearchFolder ' + node.title);
-			return true;
+		//	node.parent = parent; // causes cyclic object
+			delete node.children;
+			node.type = "searchEngine";
+			console.log('repairing siteSearchFolder ' + node.title);
+			return false;
 		}
 	});
 	
@@ -162,23 +165,24 @@ function repairNodeTree(tree) {
 function getIconFromNode(node) {
 
 	let iconUrl = (() => {
-	
-		if ( node.type === "searchEngine" || node.type === "siteSearch" || node.type === "siteSearchFolder") {
-			let se = userOptions.searchEngines.find( se => se.id === node.id );
-			if ( !se ) return browser.runtime.getURL('icons/search.svg');
-			return se.icon_base64String || se.icon_url || browser.runtime.getURL('icons/search.svg');
-		} else if ( node.type === "bookmarklet" ) {
+
+		if ( userOptions.cacheIcons && node.iconCache ) return node.iconCache;
+
+		if ( node.type === "searchEngine" || node.type === "siteSearch" || node.type === "siteSearchFolder")
+			return node.icon || browser.runtime.getURL('icons/search.svg');
+		 else if ( node.type === "bookmarklet" ) 
 			return node.icon || browser.runtime.getURL('icons/code_color.svg');
-		} else if ( node.type === "folder" ) {
+		 else if ( node.type === "folder" ) 
 			return node.icon || browser.runtime.getURL('icons/folder-icon.svg');	
-		} else if ( node.type === "externalProgram" ) {
+		 else if ( node.type === "externalProgram" ) 
 			return node.icon || browser.runtime.getURL('icons/terminal_color.svg');
-		} else {
+		 else if ( node.type === "separator" ) 
+			return browser.runtime.getURL('icons/transparent.gif');
+		 else 
 			return node.icon || "";
-		}
 	})();
 
-	return iconUrl.replace(/http:\/\//, "https://");
+	return iconUrl.replace(/^http:\/\//, "https://");
 }
 
 function nodeCut(node, parent) {
@@ -201,3 +205,137 @@ function nodeAppendChild(node, parent) {
 	node.parent.children.push(node);
 }
 
+function removeConsecutiveSeparators(tree) {
+	// remove consecutive separators
+	traverseNodes(tree, (n,p) => {
+		if ( !p ) return;
+
+		let index = p.children.indexOf(n);
+		if ( n.type === 'separator' && index && p.children[index - 1].type === 'separator' )
+			removeNode(n, p);
+	});
+
+	return tree;
+}
+const getNodeById = id => id ? findNode(userOptions.nodeTree, n => n.id === id) : null;
+const isFolder = n => n.type === 'folder';
+const isSearchEngine = n => n.type === 'searchEngine';
+const isOneClickSearchEngine = n => n.type === 'oneClickSearchEngine';
+const isMultiSearchEngine = n => {
+
+	if ( !isSearchEngine(n) ) return false;
+	
+	try {
+
+		if ( !n.template ) {
+			let se = getNodeById(n.id);
+			let ts = JSON.parse(se.template);
+			return Array.isArray(ts);
+		} else {
+			let ts = JSON.parse(n.template);
+			return Array.isArray(ts);
+		}
+	} catch (error) {}
+
+	return false;
+}
+
+const specialFolderIds = ["___recent___", "___matching___", "___tools___"];
+
+const isSpecialFolderChild = el => {
+	return el.node && el.node.parent && specialFolderIds.includes(el.node.parent.id);
+}
+
+const nameExists = (name, uo = userOptions) => {
+	return findNode(uo.nodeTree, n => n.title === name && n.type === 'searchEngine');
+}
+
+function createNode(type) {
+	if ( type in nodeDefaults ) {
+		const node = Object.assign({}, nodeDefaults[type]);
+
+		if ( "id" in node )	node.id = gen();
+
+		return node;
+	}
+	else {
+		console.error("invalid node type");
+		return null;
+	}
+}
+
+const nodeDefaults = {
+	"folder": {
+		"type": "folder",
+		"children": [],
+		"displayType": "",
+		"groupColor": "#6ec179",
+		"groupColorText": "#ffffff",
+		"groupFolder": "block",
+		"groupHideMoreTile": false,
+		"groupLimit": 2,
+		"hidden": false,
+		"hotkey": null,
+		"icon": "",
+		"iconCache": "",
+		"id": "",
+		"parentId": "",
+		"shortcut": null,
+		"title": ""
+	},
+	"searchEngine": {
+	  	"type": "searchEngine",
+		"contexts": 32,
+		"description": "",
+		"hidden": false,
+		"hotkey": null,
+		"icon": "",
+		"iconCache": "",
+		"id": "",
+		"method": "GET",
+		"order": 0,
+		"params": [],
+		"parentId": "",
+		"queryCharset": "UTF-8",
+		"searchForm": "",
+		"shortcut": null,
+		"template": "",
+		"title": ""
+	},
+	"separator": {
+		"type": "separator",
+		"parentId": ""
+	},
+	"bookmarklet": {
+		"type": "bookmarklet",
+		"contexts": 32,
+		"description": "",
+		"hidden": false,
+		"hotkey": null,
+		"icon": "",
+		"iconCache": "",
+		"id": "",
+		"keyword": "",
+		"parentId": "",
+		"searchCode": "",
+		"shortcut": null,
+		"title": ""
+	},
+	"externalProgram": {
+		"type": "externalProgram",
+		"contexts": 32,
+		"cwd": "",
+		"description": "",
+		"hidden": false,
+		"hotkey": null,
+		"icon": "",
+		"iconCache": "",
+		"id": "",
+		"parentId": "",
+		"path": "",
+		"postScript": "",
+		"searchRegex": "",
+		"shortcut": null,
+		"title": ""
+	}
+}

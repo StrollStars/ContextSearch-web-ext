@@ -1,11 +1,12 @@
 var userOptions;
 
-function init(nodes) {
-	browser.runtime.sendMessage({action: "getUserOptions"}).then( uo => {
+function init(message) {
+	sendMessage({action: "getUserOptions"}).then( uo => {
 		userOptions = uo;
 
-		setUserStyles();
-		makePageTiles(nodes);
+		setTheme()
+			.then(setUserStyles)
+			.then(() => makePageTiles(message));
 		
 		if ( userOptions.pageTiles.closeOnShake ) {
 			let ds = new DragShake();
@@ -39,7 +40,7 @@ function createSVG(title) {
 	return svg;
 }
 
-function makePageTiles(forceNodes) {
+function makePageTiles(message) {
 
 	var mainDiv = document.createElement('div');
 	mainDiv.className = "pageTilesContainer";
@@ -54,8 +55,8 @@ function makePageTiles(forceNodes) {
 	let gridNodes = userOptions.pageTiles.grid.map( id => nodes.find( n => n.id === id) || {id: null, type: "bookmarklet", title: "", icon: browser.runtime.getURL('/icons/empty.svg')} );
 
 	// speedDial replace
-	if ( forceNodes ) {
-		gridNodes = [...forceNodes];
+	if ( message.nodes ) {
+		gridNodes = [...message.nodes];
 		rows = 3;
 		cols = 3;
 
@@ -75,6 +76,11 @@ function makePageTiles(forceNodes) {
 
 		let div = document.createElement('div');
 		div.className = 'pageTile';
+		div.title = node.title + (node.description ? " - " + node.description : "");
+
+		let img = new Image();
+		img.src = getIconFromNode(node);
+		div.appendChild(img);
 
 		let header = document.createElement('div');
 		header.innerText = node.title;
@@ -84,15 +90,16 @@ function makePageTiles(forceNodes) {
 		
 		node.icon = getIconFromNode(node);
 
-		if ( colors.length !== 1 ) {
+		if ( colors.length !== 0 ) {
 			let bgcolor = '#' + colorFromString(node.id || node.type);
-			div.style.backgroundColor = bgcolor;
+			div.style.setProperty("--tile-color", bgcolor);
+			// div.style.backgroundColor = bgcolor;
 			if ( getLuma(bgcolor) < 140) div.style.color = '#ccc ';
 		} else {
 			div.style.filter = 'none';
 		}
 
-		div.style.backgroundImage = `url(${node.icon})`;
+		// div.style.backgroundImage = `url(${node.icon})`;
 
 		div.ondragenter = function(e) { 
 			e.preventDefault();
@@ -115,18 +122,16 @@ function makePageTiles(forceNodes) {
 
 			if ( node.hidden ) return;
 
-			let message = await browser.runtime.sendMessage({action: "getLastSearch"});
-
-			searchTerms = message.lastSearch;
+			searchTerms = message.searchTerms;
 
 			if ( !searchTerms ) return;
 
-			browser.runtime.sendMessage({
+			sendMessage({
 				action: "search", 
 				info: {
 					menuItemId: node.id,
 					selectionText: searchTerms,
-					openMethod: userOptions.pageTiles.openMethod
+					openMethod: e.type === "mouseup" ? getOpenMethod(e) : userOptions.pageTiles.openMethod
 				}
 			});
 			
@@ -138,7 +143,7 @@ function makePageTiles(forceNodes) {
 		div.addEventListener('drop', close);
 		
 		// clear events for empty tiles
-		if ( !node.id || node.hidden ) div.classList.add('empty');
+		if ( !node.id ) div.classList.add('empty');
 
 		mainDiv.appendChild(div);
 
@@ -150,6 +155,19 @@ function makePageTiles(forceNodes) {
 	document.body.appendChild(mainDiv);
 	mainDiv.getBoundingClientRect();
 	mainDiv.style.opacity = 1;
+
+	// close when dragging over "border"
+	window.addEventListener('dragover', e => {
+		if ( userOptions.pageTiles.closeOnBorder && e.target === document.documentElement ) close();		
+	});
+
+	// chrome border close
+	window.addEventListener("message", e => {
+		if ( userOptions.pageTiles.closeOnBorder && window.chrome && e.data.eventType && e.data.eventType === 'dragover' ) {			
+			let el = document.elementFromPoint(e.data.offsetX, e.data.offsetY);
+			if ( el && el === document.documentElement ) close();
+		}
+	});
 }
 
 document.addEventListener('keydown', e => {
@@ -158,9 +176,11 @@ document.addEventListener('keydown', e => {
 
 document.addEventListener('click', e => {
 	close();
-})
+});
 
-let close = () => browser.runtime.sendMessage({action: "closePageTiles"});
+document.addEventListener('contextmenu', e => e.preventDefault())
+
+let close = () => sendMessage({action: "closePageTiles"});
 
 function colorFromString(str) {
 	let num = 0;
@@ -184,14 +204,13 @@ function getLuma(hexcolor) {
 // drag overdiv listener
 window.addEventListener("message", e => {
 
-	if ( e.data.drop ) {
+	if ( e.data.eventType && e.data.eventType === 'drop' ) {
 		let el = document.elementFromPoint(e.data.offsetX, e.data.offsetY);
+
 		if ( el === document.body ) close();
 
 		return el.ondrop(new DragEvent('drop'));
 	}
 
-	if ( e.data.init ) {
-		return init(e.data.nodes);
-	}
+	if ( e.data.init ) return init(e.data);
 });

@@ -12,6 +12,7 @@
 	--folder-border-color:#c2c2c2;
 	--group-label-color: #444;
 	color: #4a4a4a;
+	--single-column-width: 240px;
 }
 
 HTML, BODY {
@@ -28,6 +29,10 @@ HTML::-webkit-scrollbar, BODY::-webkit-scrollbar {
 BODY {
 	background: var(--background);
 	position:relative;
+/*	transition: opacity .5s ease .25s;*/
+	transition: width .15s, height .15s;
+	border:1px solid #9abad2;
+	overflow: hidden;
 }
 .selectedFocus {
 	background-color: var(--selected) !important;
@@ -47,10 +52,16 @@ BODY {
 	background-size: var(--tile-background-size, 16px);
 	background-position: center;
 	background-repeat: no-repeat;
-	transition: background-color .25s ease-out, opacity .25s linear, width .2s linear, margin .25s;
+	transition: var(--user-transition, background-color .25s ease-out, opacity .25s ease, width .2s linear, margin .25s, height:2s ease);
+
 	/*z-index:2;*/
 	position: relative;
 	/*float:left;*/
+	box-sizing: border-box;
+}
+.tile[data-hidden="true"], GROUP[data-hidden="true"] {
+	display: none !important;
+	height:0;
 }
 .tile[data-disabled="true"] {
 	opacity:.1;
@@ -64,6 +75,9 @@ BODY {
 .tile.hidden {
 	filter: saturate(50%);
 	opacity: .5;
+}
+.tile.nodisplay {
+	display:none !important; /* !important overrides list view specificity */
 }
 #quickMenuElement, .tile {
 	display:inline-block;
@@ -151,65 +165,36 @@ BODY {
 	border-bottom:1px solid var(--selected);
 	/*box-sizing: border-box;*/
 }
-#arrow {
-	pointer-events:none;
-	position:absolute;
-	top:0;
-	width: 0; 
-	height: 0; 
-	border-left: 12px solid transparent;
-	border-right: 12px solid transparent; 
-	border-top: 12px solid var(--cs-green);
-	z-index:2;
-	opacity:.5;
-	border-top-color:var(--selected);
-}
-#arrow[data-side="before"] {
-	left: calc( var(--target-left) - 12px);
-}
-#arrow[data-side="after"] {
-	left: calc( var(--target-left) + var(--target-width) - 12px);
-}
-#arrow[data-side="before"].singleColumn {
-	top: calc( var(--target-top) - 6px);
-}
-#arrow[data-side="after"].singleColumn {
-	top: calc( var(--target-top) + var(--target-height) - 6px);
-}
-#arrow[data-side="middle"] {
-	display:none;
-}
-#arrow.singleColumn {
-	transform: rotate(-90deg);
-	left:-6px;
-	border-top-color:var(--selected);
-}
 .tile[data-type="folder"][data-side="middle"].dragHover {
 	background-color:var(--selected) !important;
 	color:white;
 }
 #menuBar {
-	height:24px;
+	/*height:24px;*/
 	user-select: none; 
 	-moz-user-select: none;
 	text-align:right;
-	cursor:grab;
+	cursor:move;
+	overflow: hidden;
+	/*white-space: nowrap;*/
+	padding: 4px;
 }
 [data-menu="searchbar"] #menuBar {
 	cursor:default;
 }
 
 #menuBar > .tool {
-	background-size:20px;
-	height:20px;
-	width:20px;
+	background-size:16px;
+	height:16px;
+	width:16px;
 	display:inline-block;
-	vertical-align:top;
-	margin-top:4px;
+	vertical-align:middle;
+	/*margin-top:4px;*/
 	cursor:default;
 }
 #searchBarContainer {
 	white-space:nowrap;
+	position: relative;
 }
 #searchBarContainer > .tool {
 	height:16px;
@@ -227,6 +212,16 @@ BODY {
 }
 #searchBarContainer > #searchIcon {
 	transition: transform .25s;
+	z-index: 2;
+}
+#searchBarContainer .opensearchIcon {
+	position: absolute;
+	width: 10px;
+	height: 10px;
+	z-index: 1;
+	left: 0px;
+	top: 0px;
+	vertical-align: top;
 }
 #searchBar {
 	font-size:11pt;
@@ -240,14 +235,14 @@ BODY {
 	outline:none;
 	color:inherit;
 }
-[data-menu="quickmenu"] #searchBar[data-position="bottom"] {
+/*[data-menu="quickmenu"] #searchBar[data-position="bottom"] {
 	border-radius:0 0 10px 10px;
 }
 [data-menu="quickmenu"] #searchBar[data-position="top"] {
 	border-radius:10px 10px 0 0;
-}
+}*/
 #searchBar:focus {
-	border:1px solid #0a84ff;
+	/*border:1px solid #0a84ff;*/
 }
 #searchBar::placeholder {
 	color: inherit;
@@ -264,18 +259,17 @@ BODY {
 	border-width: 1px 0;
 	transition:max-height .15s ease-in-out;
 	max-height:0;
-	/*width:100%;*/
-	width:calc(var(--iframe-body-width) - 20px);
+	width:100%;
+	/*width:calc(var(--iframe-body-width) - 20px);*/
 	text-align: left;
 }
 #suggestions > DIV {
-	padding-left: 5px;
+	/*padding-left: 5px;*/
 	font-weight:200;
 	font-family: Arial;
 	font-size:11pt;
 	cursor:default;
 	user-select:none;
-	-moz-user-select: none;
 	overflow-x:hidden;
 	width:100%;
 	text-overflow:ellipsis;
@@ -292,7 +286,6 @@ BODY {
 #titleBar {
 	height:24px;
 	text-align: center;
-	/*padding-left:10px;*/
 	overflow:hidden;
 	vertical-align:middle;
 	line-height:24px;
@@ -300,15 +293,16 @@ BODY {
 	font-family:Arial;
 	font-size:11pt;
 	white-space:nowrap;
-	/*width:calc(100% - 10px);*/
-	/*width:var(--iframe-body-width, auto);*/
-	width: 100%;
+	width: calc(100% - 8px);
 	text-overflow: ellipsis;
+	padding: 0 4px;
+}
+#quickMenuElement.singleColumn {
+	min-width: var(--single-column-width);
+	max-width: var(--single-column-width);
 }
 .tile.singleColumn {
 	width:100%;
-	max-width:300px;
-	min-width:300px;
 	height:20px;
 	font-size:11pt;
 	border:none;
@@ -320,12 +314,15 @@ BODY {
 	display:block;
 	border:1px solid transparent;
 	text-align:left;
+	text-overflow: ellipsis;
+	padding-right: 6px;
 }
 .tile.singleColumn::before {
 	content: attr(data-title);
 	margin-left:24px;
 }
-.tile[data-type="separator"] {
+
+.tile[data-type="separator"][data-subtype="horizontal"] {
 	height:2px;
 	background:var(--separator);
 	border:none;
@@ -333,6 +330,16 @@ BODY {
 	border-radius:1px;
 	width: calc(100% - 12px);
 	margin:8px;
+}
+.tile[data-type="separator"][data-subtype="vertical"] {
+	border:none;
+	text-align: center;
+}
+.tile[data-type="separator"][data-subtype="vertical"] > div {
+    display: inline-block;
+    height: 100%;
+    width: 4px;
+    background: var(--separator);
 }
 .tile.singleColumn[data-type="separator"] {
 	height:4px;
@@ -364,7 +371,7 @@ BODY {
 	width:24px;
 	height:16px;
 	filter:none;
-	cursor: grab;
+	cursor: move;
 	display:inline-block;
 }
 .groupMove .tile {
@@ -470,8 +477,15 @@ GROUP > LABEL {
 	display:block;
 	padding: 2px 0px;
 	border-radius:2px;
+	text-overflow: ellipsis;
 	/*display:none;*/
+	font-variant:small-caps;
+	font-weight:bold;
 }
+
+/*GROUP.inline .tile[data-type="folder"] {
+	color:var(--group-color-text) !important;
+}*/
 
 .textShadow {
 	color:white;
@@ -506,13 +520,14 @@ GROUP > LABEL {
 .tile.less .tool {
 	transform: rotate(-180deg);
 }*/
-#addEngineBar {
+#opensearchBar {
 	font-size:9pt;
 	cursor:pointer;
 	overflow-x:hidden;
 	width:var(--iframe-body-width, auto);
+	display: none;
 }
-#addEngineBar > DIV {
+#opensearchBar > DIV {
 	border-top:2px solid var(--border);
 	padding:2px;
 	transition: opacity .25s .5s, background-color .15s;
@@ -521,13 +536,14 @@ GROUP > LABEL {
 	text-overflow:ellipsis;
 	padding:2px;
 	white-space: nowrap;
+	line-height: 1em;
 }
-#addEngineBar > DIV:hover {
+#opensearchBar > DIV:hover {
 	background-color:#0002;
 }
-#addEngineBar IMG {
+#opensearchBar IMG {
 	height:1em;
-	margin-right:6px;
+	margin-right:4px;
 	vertical-align: middle;
 }
 
@@ -563,7 +579,7 @@ GROUP > LABEL {
 }
 
 GROUP {
-	color: var(--group-color-text);
+	color:var(--group-color-text, var(--folder-label-color));
 }
 
 GROUP.inline {
@@ -571,17 +587,24 @@ GROUP.inline {
 }
 GROUP.block {
 	display: block;
+	max-width: var(--iframe-body-width);
 }
 
 GROUP.block > LABEL {
 	/*pointer-events: none;*/
+	/*display: none;*/
 }
 
 GROUP.inline .tile:not(HR) {
-	background-color: var(--group-color);
+	background-color: var(--group-color, var(--folder-color));
 }
+
 GROUP.inline.break {
 	display: block;
+}
+/* override inline folder parent */
+GROUP.inline > .tile[data-type="folder"] {
+	color:var(--group-color-text, var(--folder-label-color));
 }
 
 .dummy {
@@ -595,7 +618,7 @@ GROUP.inline.break {
 	--tools-color:var(--selected);
 	position: absolute;
 	z-index: 3;
-	pointer-events: none;
+	/*pointer-events: none;*/
 }
 
 .dummy.singleColumn {
@@ -608,6 +631,9 @@ GROUP.inline.break {
 .dummy.wide {
 	width: 100%;
 }
+
+.tile.before {}
+.tile.after {}
 
 #optionsBar {
 	display: none;
@@ -635,11 +661,12 @@ HR.break {
 	height: 16px;
 	display: block;
 	text-align: center;
-	cursor: grab;
+	cursor: move;
 	background-color: #d3d4dc;
 	color: #5e5e67;
 	border-radius: 15px 15px 0 0;
 	margin-top: 4px;
+	user-select: none;
 }
 .edit_handle.hover {
 	background-color: #b3b4bc;
@@ -652,6 +679,7 @@ HR.break {
 }
 .hide {
 	display: none !important;
+	height:0;
 }
 #deleteEngineDiv {
 	display:block;
@@ -672,15 +700,18 @@ HR.break {
 	overflow-x:hidden;
 	width:var(--iframe-body-width, auto);
 	text-align: center;
+	white-space: nowrap;
+	/*text-overflow: ellipsis;*/
 }
 #contextsBar > DIV {
 	display: inline-block;
-	width: 20px;
-	height: 20px;
 	margin: 2px;
+
 }
 #contextsBar .tool {
 	opacity: .5;
+	width: 16px;
+	height: 16px;
 }
 #contextsBar .on {
 	--tools-color: var(--selected);

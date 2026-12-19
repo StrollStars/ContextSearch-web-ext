@@ -1,27 +1,28 @@
 let startCoords;
 let searchTerms;
 
-function openPageTiles(nodes) {
+function openPageTiles(message) {
 
 	// chrome requires delay or the drag event is cancelled
 	setTimeout(() => {
 
 		let iframe = document.createElement('iframe');
+
+		iframe.src = browser.runtime.getURL('/pagetiles.html');
 		iframe.id = "CS_pageTilesIframe";
 		iframe.setAttribute("allowtransparency", "true");
-		getShadowRoot().appendChild(iframe);
 
 		// add listener after iframe is loaded to avoid closing on chrome
 		// chrome fires dragend when over iframe
 		iframe.onload = () => {
-			iframe.contentWindow.postMessage({init:true, nodes: nodes}, browser.runtime.getURL('/pagetiles.html'));
+			iframe.contentWindow.postMessage({init:true, nodes: message.nodes, searchTerms: message.searchTerms}, browser.runtime.getURL('/pagetiles.html'));
 		//	document.addEventListener('dragend', closePageTiles, {once: true});
 			document.body.classList.add('CS_blur');
 		}
 
-		iframe.src = browser.runtime.getURL('/pagetiles.html');
+		getShadowRoot().appendChild(iframe);
 
-		if ( window.chrome ) {
+		if ( window.chrome && !message.hotkey ) {
 			let od = dragOverIframeDiv(iframe);
 			od.id = "CS_pageTilesOverDiv";
 
@@ -32,7 +33,6 @@ function openPageTiles(nodes) {
 
 				document.addEventListener('closePageTiles', e => ds.stop(), {once: true});
 			}
-
 		}
 	}, 50);
 }
@@ -44,7 +44,7 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 	if ( message.action && message.action === "openPageTiles" ) {
 		if ( getPageTilesIframe() ) closePageTiles();
-		else openPageTiles(message.nodes);
+		else openPageTiles(message);
 	}
 });
 
@@ -54,23 +54,30 @@ document.addEventListener('dragstart', e => {
 
 	if ( !e.isTrusted ) return;
 
+	let dropped = false;
+
 	let dragOverHandler = e => {
 
 		if ( !e.isTrusted ) return;
 
 		if ( Math.abs(startCoords.x - e.clientX) < userOptions.pageTiles.deadzone && Math.abs(startCoords.y - e.clientY) < userOptions.pageTiles.deadzone ) return;
 
-		browser.runtime.sendMessage({action: "setLastSearch", lastSearch: searchTerms})
-			.then( () => browser.runtime.sendMessage({action: "openPageTiles"}));
+		sendMessage({action: "openPageTiles", searchTerms: searchTerms});
 
 		document.removeEventListener('dragover', dragOverHandler);
 	}
 
 	startCoords = {x: e.clientX, y: e.clientY};
-	searchTerms = getSelectedText(e.target);
+	searchTerms = getSelectedText(e.target) || linkOrImage(e.target, e) || "";
 
 	document.addEventListener('dragover', dragOverHandler);
 	document.addEventListener('dragend', e => document.removeEventListener('dragover', dragOverHandler));
+	
+	// close if drop is offscreen
+	document.addEventListener('drop', e => dropped = true);
+	document.addEventListener('dragend', e => {
+		if ( !dropped ) closePageTiles();
+	});
 });
 
 document.addEventListener('keydown', e => {
@@ -96,4 +103,7 @@ let closePageTiles = e => {
 
 	document.dispatchEvent(new CustomEvent('closePageTiles'));
 }
+
+// when pageTiles does not cover entire page
+document.addEventListener('click', closePageTiles);
 

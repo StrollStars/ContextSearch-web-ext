@@ -1,7 +1,3 @@
-
-
-
-
 [![Promo video](media/promo.gif)](media/promo.gif)
 
 # <img src="src/icons/logo_notext.svg" height="36px">&nbsp;ContextSearch web-ext
@@ -60,7 +56,7 @@ ___
 * Site search support
 * Reverse image search support
 * International character coding for non-UTF-8 engines
-* Built-in tools
+* Built-in tools ( Copy, Open Image, Open Link, Downloads, Auto-copy, ... )
 * Easily add new engines from website search forms
 
 ___
@@ -126,7 +122,7 @@ Each folder will display `<<Search All>>` as the first entry at the top of the f
 Display the most recently-used search engines at the top of the main folder. Optionally display them as a folder. Set the number / limit to display
 
 #### Search Actions
-Choose how different buttons / button + key combos will display the search results. FYI, Mozilla-based browsers recognize more buttons and actions when interacting with the context menu than chromium-based 
+Choose how different buttons / button + key combos will display the search results. Mozilla-based browsers recognize more buttons and actions when interacting with the context menu than chromium-based browsers
 
 ```
   Current Tab
@@ -136,7 +132,7 @@ Choose how different buttons / button + key combos will display the search resul
   New Incognito Window
   Sidebar (Mozilla)
 ```
-#### Shortcut
+#### Access Key
 Some OS's allow a key to be used to jump to a particular context menu entry. If you use a keyboard to quickly navigate the context menu, this may be useful to set.
 
 ___
@@ -206,6 +202,11 @@ Folders also have the choice `Browse Folder`. Normally this would be left-click,
 
 If a button ( say middle-click ) is set to `Browse Folder` under the folder column and `No Action` under the search engines column, clicking that button ( middle-click ) anywhere in the menu will close the folder and go back to the original menu.
 
+##### Additional Actions
+
+Search actions can be bound to additional mouse keys, and to double-clicks. Click the + button to add a new entry and set the perferred mouse / action / modifier keys / ...
+
+
 ```
   Current Tab
   New Tab
@@ -240,13 +241,17 @@ Show tools on the top or bottom of the quick menu, or hide them altogether
 |`Next Theme`|Cycle through some build-in themes for the menus. Find something you like.
 |`Layout Editor`|Put the menu into 'edit' mode to resize the layout or rearrange tiles. When editing, tiles can be dragged & dropped to re-order, and the lower-right corner of the menu can be dragged to resize and change the columns / rows count. The vertical order of elements like the search bar, title bar, menu bar, etc can be enable/disabled and rearranged while editing.
 |`Toggle Hotkeys`|This one might get removed. Right now, it toggles whether search engine hotkeys can work when the quick menu does not have focus. Basically, turns on or off the ability to type a letter and perform a search. See [Hotkeys](#hotkeys) for more info.
-|`Instant Search / Repeat Search`|Enabling this tool allows you to use whatever opening methods are enabled for the quick menu to perform a search using the last search engine used. <br>Confused?<br>Essentially, it can work like this. Say you're on a website and you're going look up many words / urls / images / whatever on the page using a particular search engine. Well, you could open the quick menu, lock it, perform a search using the engine you want, then turn on the Instant Search. Lets say you also enabled the quick menu opening method 'Simple Click'. Now you can just start clicking words in the webpage and get a bunch of search results in background tabs. If you do a LOT of searches on a particular page, this tool will save you time.|
+|`Instant Search / Repeat Search`|Enabling this tool allows you to use whatever opening methods are enabled for the quick menu to perform a search using the last search engine used. <br>Confused?<br>Essentially, it can work like this. Say you're on a website and you're going look up many words / urls / images / whatever on the page using a particular search engine. Well, you could open the quick menu, lock it, perform a search using the engine you want, then turn on Repeat Search. Lets say you also enabled the quick menu opening method 'Simple Click'. Now you can just start clicking words in the webpage and get a bunch of search results in background tabs. If you do a LOT of searches on a particular page, this tool will save you time.|
 | Add to Blocklist | Add the current page URL to a list of sites to not inject ContextSearch content scripts |
 | Show / Hide | Toggle display of all engines marked as hidden in current menu |
 
 
 #### Search Bar
 You can optionally show a search bar in the quick menu. Search bars include a suggestions drop-down box that displays search history and Google suggestions ( optionally, see [General](#general) for more info)
+
+Pressing the `Enter` key will search using the engine currently selected via keyboard navigation, the default search engine as set in the Search Engines Manager, or the first search engine found if no default is set. 
+
+Additionally, modifier keys and actions listed in the Quick Menu's `Search Actions` options will effect how searches are displayed. For example, pressing `Ctrl + Enter` will display search results in a new window if the `Search Action` for `Ctrl + Enter` is set accordingly to `Open in New Window`.
 
 #### `Set focus to search bar when the Quick Menu is opened`
 Like to edit your search terms after opening the menu?
@@ -417,8 +422,6 @@ Tools and separators can also be added from the custom context menu.
 ### Engine Types
 * Search Engines
   * Generally conforming to the [OpenSearch](https://developer.mozilla.org/en-US/docs/Web/OpenSearch) standard. These are your basic search engines. Each must have a unique name so as to not conflict with built-in browser search engines.
-* Search Engine Shortcuts
-  * References to Search Engines that can be placed throughout separate folders in the Search Engines Manager. Useful if the same engine is used for different folder searches. Editing a shortcut will change the original engine, and all shortcuts referencing that engine will be updated.
 * Multi-search Engines
   * Search engines where the template is an array of either template URLs or engine IDs. Behaves like a folder search, but in a single search engine tile.
 * One-Click Search Engines
@@ -549,7 +552,7 @@ External apps can be launched from ContextSearch web-ext.
 
 You must install the [Native Messaging](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_messaging) script found [here](https://github.com/ssborbis/ContextSearch-Native-App) to use.
 
-Add a new launcher from the Search Engines manager and enter the full command line in the `Path` field. The string `{searchTerms}` will be replaced with the current active selection, or url.
+Add a new launcher from the Search Engines manager and enter the full command line in the `Path` field. The string `{searchTerms}` will be replaced with the current active selection or selected link URL. The string `{url}` will be replaced with the current tab's URL. The string `{prompt}` will open a native javascript prompt with a text field.
 
 Some examples:
 
@@ -618,11 +621,18 @@ This would run the command `ls ~` and alert the stdout of the command
 
 Sometimes it's useful to download a link target before launching an external app, because not all applications can handle URLs directly. In these cases, you can replace the parameter `{searchTerms}` with `{download_url}`. This will direct the python app to download the file located at the URL searched for within this addon, and place the file in the default TEMP folder for your particular OS, and finally replace `{download_url}` in the command line with the absolute path of the newly downloaded file. For example:
 
+This command would download the file at the URL searched for ( lets say, https://upload.wikimedia.org/wikipedia/en/a/a9/Example.jpg ) to the local file `C:\Users\AppData\Local\Temp\Example.jpg`, and finally run the command `"C:/Windows/SysWOW64/mspaint.exe" "C:\Users\AppData\Local\Temp\Example.jpg"`
+
 ```sh
 "C:/Windows/SysWOW64/mspaint.exe" "{download_url}"
 ```
 
-This command would download the file at the URL searched for ( lets say, https://upload.wikimedia.org/wikipedia/en/a/a9/Example.jpg ) to the local file `C:\Users\AppData\Local\Temp\Example.jpg`, and finally run the command `"C:/Windows/SysWOW64/mspaint.exe" "C:\Users\AppData\Local\Temp\Example.jpg"`
+The following command prompts the user with a text field, asking for "Folder Name". Let's say the user enters the text `NewSongs` in the prompt. Then the script runs the app `yt-dlp` on the url `{searchTerms}`. The downloaded files are saved to `~/Desktop/NewSongs/` Mutiple prompts can be used in each command path.
+
+```sh
+yt-dlp -P "~/Desktop/{prompt="Folder Name"}" -x --split-chapters --audio-format mp3 --no-playlist "{searchTerms}"
+```
+
 ___
 
 <a name="styling"/>

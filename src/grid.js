@@ -6,6 +6,8 @@ class Grid {
 
 	saveGrid(o) {
 
+		o = o || this.o;
+
 		if ( !o ) return;
 
 		let table = $(o.tableId);
@@ -33,7 +35,7 @@ class Grid {
 
 		let saveGrid = this.saveGrid;
 
-		let nodes = findNodes(userOptions.nodeTree, n => ["searchEngine", "oneClickSearchEngine", "bookmarklet", "folder"].includes(n.type));
+		let nodes = findNodes(userOptions.nodeTree, n => ["searchEngine", "oneClickSearchEngine", "bookmarklet", "folder"].includes(n.type) && n !== userOptions.nodeTree );
 		
 		let gridNodes = [];
 		
@@ -118,63 +120,12 @@ class Grid {
 	}
 
 	makeFolderBrowser() {
-		let ul = $(this.o.browserId);
+		let ul = makeFolderBrowser(userOptions.nodeTree);
 
-		traverse(userOptions.nodeTree, ul);
+		$(this.o.browserId).parentNode.insertBefore(ul, $(this.o.browserId));
+		$(this.o.browserId).parentNode.removeChild($(this.o.browserId));
 
-		function traverse(node, parentEl) {
-
-			if ( !node.id ) return;
-			
-			let _li = document.createElement('li');
-			_li.nodeid = node.id;
-			_li.title = node.title;
-
-			let img = new Image();
-			img.src = getIconFromNode(node);
-			img.style.marginRight = '8px';
-			_li.appendChild(img);
-			_li.appendChild(document.createTextNode(node.title));
-
-			parentEl.appendChild(_li);
-
-			if ( node.hidden ) _li.style.opacity = .5;
-
-			if ( node.children ) {
-				let _ul = document.createElement('ul');
-				_li.appendChild(_ul);
-
-				let collapse = document.createElement('span');
-				collapse.innerText = '+';
-				_li.insertBefore(collapse,_li.firstChild);
-				_ul.style.display = 'none';
-
-				collapse.onclick = function() {	
-					_ul.style.display = _ul.style.display ? null : 'none';
-					collapse.innerText = _ul.style.display ? "+" : "-";
-				}
-
-				node.children.forEach( child => traverse(child, _ul) );
-			}
-		}
-
-		ul.querySelectorAll('li').forEach( li => {
-
-			li.setAttribute("draggable", "true");
-
-			li.ondragstart = function(e) {
-				e.stopPropagation();
-
-				e.dataTransfer.setData("text/plain", li.nodeid);
-				e.effectAllowed = "copyMove";
-				// e.preventDefault();
-				window.dragSource = li;
-			}
-
-			li.ondragend = function(e) {e.preventDefault();}
-		});
-
-		ul.querySelector('ul').style.display = null;
+		// id can be lost when restoring options again
+		ul.id = ul.id || this.o.browserId;
 	}
-
 }

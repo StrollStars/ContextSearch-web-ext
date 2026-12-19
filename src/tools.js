@@ -1,54 +1,48 @@
-const QMtools = [
-	{
-		name: 'close', 
+const toolInit = (tool) => {
+
+	let tile = buildSearchIcon(null, tool.title);
+	tile.appendChild(createMaskIcon(tool.icon));		
+	tile.action = tool.action;
+	tile.keepOpen = tool.keepOpen || false;
+
+	// set tile.tool to userOptions.quickMenuTools[tool] if exists
+	let config = getUserTool(tool.name);
+	if ( config ) tile.tool = config;
+
+	if (quickMenuObject.toolLockStates && quickMenuObject.toolLockStates[tool.name] ) {
+		setTimeout(() => {
+			tile.dataset.locked = quickMenuObject.toolLockStates[tool.name];
+			//tile.action();
+		}, 50);
+	}
+
+	return tile;
+}
+
+const QMtools = {
+	'close': {
+		name: "close",
 		icon: "icons/crossmark.svg",
 		context: ["quickmenu"],
-		title: browser.i18n.getMessage('tools_Close'),
-		init: function() {
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
-			
-			tile.action = this.action;
-			return tile;
-		},
+		title: i18n('tools_Close'),
+		init: function() { return toolInit(this); },
 		action: function(e) {
-			browser.runtime.sendMessage({action: "closeQuickMenuRequest", eventType: "click_close_icon"});
+			sendMessage({action: "closeQuickMenuRequest", eventType: "click_close_icon"});
 		}
 	},
-	{
-		name: 'copy', 
+	'copy': {
+		name: "copy",
 		icon: "icons/copy.svg", 
-		title: browser.i18n.getMessage('tools_Copy'),
+		title: i18n('tools_Copy'),
 		context: ["quickmenu", "sidebar"],
-		init: function() {
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
-
-		//	tile.keepOpen = true; // prevent close on click
-			
-			tile.action = this.action;
-			return tile;
-		}, 
+		init: function() { return toolInit(this); },
 		action: async function(e) {
-
-			let hasPermission = await browser.runtime.sendMessage({action: "hasPermission", permission: "clipboardWrite"});
-
-			if ( !hasPermission ) {
-				try {
-					await browser.permissions.request({permissions: ['clipboardWrite']});
-				} catch (err) {
-					browser.runtime.sendMessage({action: "openOptions", hashurl:"?permission=clipboardWrite#requestPermissions"});
-					return;
-				}
-			}
 
 			this.dataset.locked = true;
 			this.querySelector('.tool').style.opacity = 0;
 			this.style.backgroundImage = 'url(icons/spinner.svg)';
 
-			let copy = await browser.runtime.sendMessage({action: "copyRaw"});
-
-		//	this.style.backgroundImage = 'url(icons/checkmark.svg)';
+			let copy = await sendMessage({action: "copy"});
 			
 			this.dataset.locked = false;
 			this.style.backgroundImage = null;
@@ -56,23 +50,35 @@ const QMtools = [
 
 		}
 	},
-	{
-		name: 'link', 
+	'link': {
+		name: "link",
 		icon: "icons/external_link.svg", 
-		title: browser.i18n.getMessage('tools_OpenAsLink'),
+		title: i18n('tools_OpenAsLink'),
 		context: ["quickmenu", "sidebar"],
 		init: function() {
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
+			let tile = toolInit(this);
+
+			const isValidUrlRegex = urlString => {
+			    const urlPattern = new RegExp('^(https?:\\/\\/)?'+ // validate protocol
+			        '((([a-z\\d]([a-z\\d-]*[a-z\\d])*)\\.)+[a-z]{2,}|'+ // validate domain name
+			        '((\\d{1,3}\\.){3}\\d{1,3}))'+ // validate OR ip (v4) address
+			        '(\\:\\d+)?(\\/[-a-z\\d%_.~+]*)*'+ // validate port and path
+			        '(\\?[;&a-z\\d%_.~+=-]*)?'+ // validate query string
+			        '(\\#[-a-z\\d_]*)?$','i'); // validate fragment locator
+			    return !!urlPattern.test(urlString);
+			}
 
 			// enable/disable link button on very basic 'is it a link' rules
 			function setDisabled() {
-				if (quickMenuObject.searchTerms.trim().indexOf(" ") !== -1 || quickMenuObject.searchTerms.indexOf(".") === -1) {
+				if (
+					(quickMenuObject && quickMenuObject.searchTermsObject && quickMenuObject.searchTermsObject.link) ||
+					( quickMenuObject && quickMenuObject.searchTermsObject && quickMenuObject.searchTerms && isValidUrlRegex(quickMenuObject.searchTerms) )
+				) {
+					delete tile.disabled;
+					tile.dataset.disabled = false;	
+				} else {
 					tile.disabled = true;
 					tile.dataset.disabled = true;
-				} else {
-					delete tile.disabled;
-					tile.dataset.disabled = false;
 				}
 			}
 			
@@ -83,8 +89,6 @@ const QMtools = [
 			document.addEventListener('updatesearchterms', e => {
 				setDisabled();
 			});
-
-			tile.action = this.action;
 						
 			return tile;
 		},
@@ -92,81 +96,88 @@ const QMtools = [
 
 			if (this.dataset.disabled === "true") return;
 
-			browser.runtime.sendMessage({
-				action: "search", 
-				info: {
-					menuItemId: "openAsLink",
-					selectionText: sb.value,
-					openMethod: getOpenMethod(e),
-					openUrl: true
-				}
-			});
+			let url = null;
+
+			try {
+				url = new URL(sb.value);
+			} catch(e) {
+				url = new URL(quickMenuObject?.searchTermsObject?.link);
+			}
+
+			if ( url && url.href ) {
+				sendMessage({
+					action: "search", 
+					info: {
+						menuItemId: "openAsLink",
+						selectionText: url.href,
+						openMethod: getOpenMethod(e),
+						openUrl: true
+					}
+				});
+			}
 		}
 	},
-	{
-		name: 'disable', 
-		icon: "icons/power.svg", 
-		title: browser.i18n.getMessage('tools_Disable'),
-		context: ["quickmenu"],
+	'disable': {
+		name: "disable",
+		icon: "icons/qm.svg", 
+		title: i18n('quickmenu'),
+		context: ["quickmenu", "sidebar", "searchbar"],
 		init: function() {
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
-			
-			tile.action = this.action;
+			let tile = toolInit(this)			
+			setToolLockedState(this, !quickMenuObject.disabled);	
 			return tile;
 		},
 		action: function(e) {
-			userOptions.quickMenu = false;
-			quickMenuObject.disabled = true;
+			quickMenuObject.disabled = !quickMenuObject.disabled;
 
-			browser.runtime.sendMessage({
+			tool = getUserTool("disable");
+
+			tool.on = !quickMenuObject.disabled;
+
+			setToolLockedState(this.tool || this, tool.on);
+
+			sendMessage({
 				action: "updateQuickMenuObject", 
 				quickMenuObject: quickMenuObject
 			});
 			
-			browser.runtime.sendMessage({action: "closeQuickMenuRequest", eventType: "click_disable_icon"});
+			if ( quickMenuObject.disabled )
+				sendMessage({action: "closeQuickMenuRequest", eventType: "click_disable_icon"});
 
 		}
 	},
-	{
-		name: 'lock', 
+	'lock': {
+		name: "lock",
 		icon: "icons/lock.svg", 
-		title: browser.i18n.getMessage('tools_Lock'),
+		title: i18n('tools_Lock'),
 		context: ["quickmenu"],
+		keepOpen:true,
 		init: function() {
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
-			
-			tile.keepOpen = true; // prevent close on click
-			
-			let tool = userOptions.quickMenuTools.find( tool => tool.name === this.name );
-			
-			let on = ( tool.persist && tool.on ) ? true : false;
-
+			let tile = toolInit(this);
+			let on = ( tile.tool.persist && tile.tool.on ) ? true : false;
 			tile.dataset.locked = quickMenuObject.locked = on;
 			
 			if ( on ) {
 				// wait for first resize event to lock menu
-				document.addEventListener('resizeDone', () => {
+				document.addEventListener('resizeDone', () => {	
 					tile.dataset.locked = quickMenuObject.locked = true;
-					browser.runtime.sendMessage({action: "lockQuickMenu"});
+					sendMessage({action: "lockQuickMenu"});
 				}, {once: true});
 			}
 
-			tile.action = this.action;
 			tile.tool = this;
 			
 			return tile;
 		},
 		action: function(e) {
-			let tool = userOptions.quickMenuTools.find( tool => tool.name === "lock" );
+			let tool = getUserTool("lock");
 
 			quickMenuObject.locked = !quickMenuObject.locked;
 
 			if ( quickMenuObject.locked )
-				browser.runtime.sendMessage({action: "lockQuickMenu"});
+				sendMessage({action: "lockQuickMenu"});
 			else
-				browser.runtime.sendMessage({action: "unlockQuickMenu"});
+				sendMessage({action: "unlockQuickMenu"});
 
 			tool.on = quickMenuObject.locked;
 
@@ -175,14 +186,13 @@ const QMtools = [
 			setToolLockedState(this.tool || this, tool.on);
 		}
 	},
-	{
-		name: 'lastused', 
+	'lastused': {
+		name: "lastused",
 		icon: "icons/history_one.svg", 
-		title: browser.i18n.getMessage('tools_lastused'),		
+		title: i18n('tools_lastused'),		
 		init: function() {
 
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
+			let tile = toolInit(this);
 			tile.dataset.nocolorinvert = true;
 			
 			function updateIcon() {
@@ -215,7 +225,6 @@ const QMtools = [
 			document.addEventListener('updatesearchterms', updateIcon); // fires when a search executes, piggybacking for icon update	
 			document.addEventListener('updateLastUsed', updateIcon);
 
-			tile.action = this.action;
 			return tile;
 		},
 		action: function(e) {
@@ -226,7 +235,7 @@ const QMtools = [
 				
 			let node = findNode(userOptions.nodeTree, _node => _node.id === userOptions.lastUsedId);
 
-			browser.runtime.sendMessage({
+			sendMessage({
 				action: "search", 
 				info: {
 					menuItemId: node.id,
@@ -236,73 +245,66 @@ const QMtools = [
 			});
 		}
 	},
-	{
-		name: 'repeatsearch',
+	'repeatsearch': {
+		name: "repeatsearch",
 		icon: "icons/repeatsearch.svg",
-		title: browser.i18n.getMessage('tools_repeatsearch'),
+		title: i18n('tools_repeatsearch'),
 		context: ["quickmenu", "sidebar", "searchbar"],
+		keepOpen:true,
 		init: function() {
 
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
-			
-			tile.keepOpen = true; // prevent close on click
-			
-			let tool = userOptions.quickMenuTools.find( _tool => _tool.name === this.name );
-
-			tile.dataset.locked = tool.on;
+			let tile = toolInit(this);
+			tile.dataset.locked = tile.tool.on;
 
 			document.addEventListener('quickMenuComplete', () => {
 				
 				if ( !this.context.includes(type) ) return;
 
 				// bypass displaying the menu and execute a search immedately if using repeatsearch
-				if ( tool.on ) {
+				if ( tile.dataset.locked == 'true' ) {
 					
 					let _id = userOptions.lastUsedId || quickMenuElement.querySelector('[data-type="searchEngine"]').node.id || null;
-					browser.runtime.sendMessage({
+					sendMessage({
 						action: "search", 
 						info: {
 							menuItemId:_id,
 							selectionText: quickMenuObject.searchTerms,
-							openMethod: userOptions.quickMenuLeftClick
+							openMethod: userOptions.lastOpeningMethod || userOptions.quickMenuLeftClick
 						}
 					});
 				}
 				
 			});
-			
-			tile.action = this.action;
-			tile.tool = this;
+
+			//tile.tool = this;
 			return tile;
 		},
 		action: function(e) {
-			tool = userOptions.quickMenuTools.find( _tool => _tool.name === "repeatsearch" );
+			tool = getUserTool("repeatsearch");
 
 			tool.on = !tool.on;
+
+			alert(tool.on);
 
 			setToolLockedState(this.tool || this, tool.on);
 			
 			saveUserOptions();
 
-			browser.runtime.sendMessage({
+			if ( tool.off ) quickMenuObject.modifiedTemplate = null;
+
+			sendMessage({
 				action: "updateQuickMenuObject", 
 				quickMenuObject: quickMenuObject
 			});
 		}
 	},
-	{
-		name: 'toggleview', 
+	'toggleview': {
+		name: "toggleview",
 		icon: "icons/list.svg", 
-		title: browser.i18n.getMessage('grid') + " / " + browser.i18n.getMessage('list'),
+		title: i18n('grid') + " / " + i18n('list'),
+		keepOpen:true,
 		init: function() {
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
-
-			tile.keepOpen = true; // prevent close on click
-
-			let tool = userOptions.quickMenuTools.find( tool => tool.name === this.name );
-			
+			let tile = toolInit(this);
 			let timer;
 			tile.addEventListener('dragenter', e => {
 				
@@ -313,76 +315,49 @@ const QMtools = [
 				timer = setTimeout(qm.toggleDisplayMode, 1000);
 				tile.addEventListener('dragleave', e => clearTimeout(timer), {once: true});
 			});
-				
-			tile.action = this.action;
+	
 			return tile;
 		},
 		action: function(e) {
 			qm.toggleDisplayMode()
 		}
 	},
-	{
-		name: 'findinpage', 
+	'findinpage': {
+		name: "findinpage",
 		icon: "icons/highlight.svg", 
-		title: browser.i18n.getMessage('findinpage'),
-		init: function() {
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
-
-			let tool = userOptions.quickMenuTools.find( tool => tool.name === this.name );
-						
-			tile.action = this.action;
-			return tile;
-		},
+		title: i18n('findinpage'),
+		init: function() { return toolInit(this); },
 		action: function(e) {
-			browser.runtime.sendMessage(Object.assign({action:"mark", searchTerms: sb.value, findBarSearch:true}, userOptions.highLight.findBar.markOptions));
+			sendMessage(Object.assign({action:"mark", searchTerms: sb.value, findBarSearch:true}, userOptions.highLight.findBar.markOptions));
 		}
 	},
-	{
-		name: 'openoptions', 
+	'openoptions': {
+		name: "openoptions",
 		icon: "icons/settings.svg", 
-		title: browser.i18n.getMessage('settings'),
-		init: function() {
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
-
-			tile.action = this.action;
-			return tile;
-		},
+		title: i18n('settings'),
+		init: function() { return toolInit(this); },
 		action: function(e) {
-			browser.runtime.sendMessage({action: "openOptions", hashurl: "#quickMenu"});
+			sendMessage({action: "openOptions", hashurl: "#quickMenu"});
 		}
 	},
-	{
-		name: 'toggle_theme', 
+	'toggle_theme': {
+		name: "toggle_theme",
 		icon: "icons/theme.svg", 
-		title: browser.i18n.getMessage('ToggleTheme'),
-		init: function() {
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
-			tile.keepOpen = true;
-			
-			tile.action = this.action;
-			return tile;
-		},
+		title: i18n('ToggleTheme'),
+		keepOpen:true,
+		init: function() { return toolInit(this); },
 		action: function() {
 			nextTheme();
 		}
 	},
-	{
-		name: 'toggle_hotkeys', 
+	'toggle_hotkeys': {
+		name: "toggle_hotkeys",
 		icon: "icons/keyboard.svg", 
-		title: browser.i18n.getMessage('toggleHotkeys'),
+		title: i18n('toggleHotkeys'),
+		keepOpen:true,
 		init: function() {
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
-			tile.keepOpen = true;
-
-			let tool = userOptions.quickMenuTools.find( tool => tool.name === this.name );
-			
+			let tile = toolInit(this);
 			tile.dataset.locked = userOptions.allowHotkeysWithoutMenu ? "true" : "false";
-			
-			tile.action = this.action;
 			tile.tool = this;
 			return tile;
 		},
@@ -395,18 +370,13 @@ const QMtools = [
 			
 		}
 	},
-	{
-		name: 'edit', 
+	'edit': {
+		name: "edit",
 		icon: "icons/edit.svg", 
-		title: browser.i18n.getMessage('editmenu'),
+		title: i18n('editmenu'),
+		keepOpen:true,
 		init: function() {
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
-
-			tile.keepOpen = true;
-			let tool = userOptions.quickMenuTools.find( tool => tool.name === this.name );
-
-			tile.action = this.action;
+			let tile = toolInit(this);
 			tile.tool = this;
 			return tile;
 		}, 
@@ -438,19 +408,10 @@ const QMtools = [
 				window.editMode = true;
 				window.tilesDraggable = true;
 
-				let i18n_titles = {
-					"quickMenuElement": 	'quickmenu',
-					"toolBar": 				'tools',
-					"menuBar": 				'menubar',
-					"titleBar": 			'name',
-					"searchBarContainer": 	'search',
-					"contextsBar": 			'contexts'
-				};
-
 				// show all engines for editing
 				if ( qm.contexts.length ) {
 
-					let sh = QMtools.find(t => t.name === 'showhide');
+					let sh = QMtools['showhide'];
 					let sh_tile = sh.init();
 					await sh_tile.action();
 
@@ -462,13 +423,13 @@ const QMtools = [
 					let div = document.createElement('div');
 					div.classList.add('edit_handle');
 					div.draggable = true;
-					div.innerText = browser.i18n.getMessage(i18n_titles[el.id]);
+					div.innerText = i18n(i18n_layout_titles[el.id] || "");
 					div.dataset.parentId = el.id;
 
 					let cb = document.createElement('input');
 					cb.type = 'checkbox';
 					cb.checked = ( window.getComputedStyle(el).display !== 'none' );
-					cb.title = browser.i18n.getMessage('showhide')
+					cb.title = i18n('showhide')
 					
 					if ( el == qm ) cb.classList.add('hide');
 
@@ -523,9 +484,7 @@ const QMtools = [
 					let dDiv = document.createElement('div');
 					dDiv.id = 'deleteEngineDiv';
 
-					let img = document.createElement('div');;
-					img.className = 'tool';
-					img.style.setProperty('--mask-image', 'url(icons/delete.svg)');
+					let img = createMaskIcon("icons/delete.svg");
 					dDiv.appendChild(img);
 					document.body.appendChild(dDiv);
 
@@ -557,7 +516,7 @@ const QMtools = [
 							setDraggable();
 
 							// show all regardless of context or hidden
-							let sh = QMtools.find(t => t.name === 'showhide');
+							let sh = QMtools['showhide'];
 							let sh_tile = sh.init();
 							await sh_tile.action();
 
@@ -581,70 +540,55 @@ const QMtools = [
 				window.tilesDraggable = false;
 			}
 
-			if ( o.forceOn || ( !window.editMode && !o.forceOff )) 
+			let _on = ( o.forceOn || ( !window.editMode && !o.forceOff ));
+
+			if ( _on && !window.editMode ) 
 				await on();
-			else {
+			else if ( window.editMode ) {
 				await off();
 			//	if ( window.showHideStatus )
-
+			} else {
+				return;
 			}
+
+			sendMessage({action: "editQuickMenu", on: _on });
 
 			setDraggable();
 
-			setToolLockedState(this.tool || this, window.editMode);
-			resizeMenu();
+			setToolLockedState(this.tool || this, _on);
+			resizeMenu({openFolder: true});
 
-			setTimeout(() => resizeMenu({more: true}), 250);
-
-			if ( !o.forceOff && !o.forceOn ) browser.runtime.sendMessage({action: "editQuickMenu"});
-			
-			if ( userOptions.alwaysAllowTileRearranging ) {
-				window.tilesDraggable = true;
-				setDraggable();
-			}
+			// if ( userOptions.alwaysAllowTileRearranging ) {
+			// 	window.tilesDraggable = true;
+			// 	setDraggable();
+			// }
 		}
 	},
-	{
-		name: 'block', 
+	'block': {
+		name: "block",
 		icon: "icons/block.svg",
-		title: browser.i18n.getMessage('addtoblocklist'),
-		context: ["quickmenu", "sidebar"],
-		init: function() {
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
-
-			tile.keepOpen = true;
-			let tool = userOptions.quickMenuTools.find( tool => tool.name === this.name );
-
-			tile.action = this.action;			
-			return tile;
-		}, 
+		title: i18n('addtoblocklist'),
+		context: ["quickmenu", "sidebar", "searchbar"],
+		keepOpen:true,
+		init: function() { return toolInit(this); },
 		action: async function() {
-			let tabInfo = await browser.runtime.sendMessage({action:"getCurrentTabInfo"});
+			let tabInfo = await sendMessage({action:"getCurrentTabInfo"});
 			let url = new URL(tabInfo.url);
 
-			if ( !userOptions.blockList.includes(url.hostname) && confirm(browser.i18n.getMessage('addtoblocklistconfirm', url.hostname))) {
+			if ( !userOptions.blockList.includes(url.hostname) && confirm(i18n('addtoblocklistconfirm', url.hostname))) {
 				console.log('adding to blocklist', url.hostname);
 				userOptions.blockList.push(url.hostname);
 				saveUserOptions();
 			}
 		}
 	},
-	{
-		name: 'recentlyused', 
+	'recentlyused': {
+		name: "recentlyused",
 		icon: "icons/history.svg",
-		title: browser.i18n.getMessage('recentlyused'),
+		title: i18n('recentlyused'),
 		context: ["quickmenu", "sidebar", "searchbar"],
-		init: function() {
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
-
-			tile.keepOpen = true;
-			let tool = userOptions.quickMenuTools.find( tool => tool.name === this.name );
-
-			tile.action = this.action;
-			return tile;
-		}, 
+		keepOpen: true,
+		init: function() { return toolInit(this); },
 		action: async function() {
 
 			if (qm.rootNode.id === '___recent___') return;
@@ -654,21 +598,17 @@ const QMtools = [
 			resizeMenu({openFolder: true});	
 		}
 	},
-	{
-		name: 'showhide', 
+	'showhide': { 
+		name: "showhide",
 		icon: "icons/hide.svg",
-		title: browser.i18n.getMessage('showhide'),
+		title: i18n('showhide'),
 		context: ["quickmenu", "sidebar", "searchbar"],
+		keepOpen: true,
 		init: function() {
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
-
-			tile.keepOpen = true;
+			let tile = toolInit(this);
 			tile.dataset.locked = false;
-			let tool = userOptions.quickMenuTools.find( tool => tool.name === this.name );
-
-			tile.action = this.action;
 			tile.tool = this;
+				
 			return tile;
 		}, 
 		action: async function() {
@@ -677,15 +617,15 @@ const QMtools = [
 
 			setToolLockedState(this.tool || this, on);
 
+			let node = findNode(window.root, n => n.id === qm.rootNode.id);
+
 			// show / hide based on context
 			if ( on && qm.contexts.length ) {
 				this.tool.contexts = qm.contexts;
 				quickMenuObject.contexts = [];
-				let node = findNode(window.root, n => n.id === qm.rootNode.id);
 				qm = await quickMenuElementFromNodeTree(node);
-			} else if ( !on && this.tool.contexts.length ) {
+			} else if ( !on && this.tool.contexts?.length ) {
 				quickMenuObject.contexts = this.tool.contexts;
-				let node = findNode(window.root, n => n.id === qm.rootNode.id);
 				qm = await quickMenuElementFromNodeTree(node);
 			}
 
@@ -693,8 +633,8 @@ const QMtools = [
 				if ( !t.node ) return;
 
 				if ( t.node.hidden ) {
-					t.style.display = on ? null : 'none';
-					// t.classList.toggle("hidden", on);
+					//t.style.display = on ? null : 'none';
+					t.classList.toggle("nodisplay", !on);
 				}
 			});
 			
@@ -702,14 +642,79 @@ const QMtools = [
 			qm.expandMoreTiles();
 		}
 	},
+	'context': {
+		name: "context",
+		icon: "icons/selection.svg",
+		title: i18n('context'),
+		context: ["quickmenu", "sidebar", "searchbar"],
+		keepOpen:true,
+		init: function() {
+			let tile = toolInit(this);
+			tile.tool = this;
+
+			// let s = document.createElement('select');
+
+			// contexts.forEach( c => {
+			// 	let o = document.createElement('option');
+			// 	o.value = c;
+			// 	o.innerText = c;
+
+			// 	s.appendChild(o);
+			// });
+
+			// s.id = 'contexts_select';
+			// s.style.position = 'absolute';
+			// s.style.top = 0;
+			// s.style.left = 0;
+			// s.style.visibility = 'hidden';
+			// s.style.width = 'auto';
+
+			// s.style.height = "100%";
+			// s.style.paddingLeft = '32px'; // hide text
+			
+			// if ( window != top )
+			// 	s.style.height = '100vh';
+
+			// s.style.backgroundColor = 'red';
+			// s.style.border = 'none';
+			// s.style.color = 'var(--color)';
+			// s.onfocus = function() {
+			// //	s.style.backgroundColor = 'var(--bg-color)';
+
+			// }
+
+			// tile.appendChild(s);
+
+			// tile.addEventListener('mouseover', e => {
+			// 	s.style.visibility = null;
+			// });
+
+			// s.addEventListener('change', e => {
+			// 	s.style.visibility = 'hidden';
+				
+			// 	quickMenuObject.contexts = [s.value];
+			// 	quickMenuElementFromNodeTree( window.root ).then( _qm => {
+			// 		qm = _qm;
+			// 		resizeMenu({openFolder:true});
+			// 	});
+				
+			// });
+
+			return tile;
+		}, 
+		action: async function() {
+			contextsBar.classList.toggle("hide");
+			resizeMenu({openFolder:true});
+		}
+	},
 	// {
 	// 	name: 'toggle_searchterms', 
 	// 	icon: "icons/selection.svg",
-	// 	title: browser.i18n.getMessage('toggleSearchTerms'),
+	// 	title: i18n('toggleSearchTerms'),
 	// 	context: ["quickmenu"],
 	// 	init: function() {
 	// 		let tile = buildSearchIcon(null, this.title);
-	// 		tile.appendChild(makeToolMask(this));
+	// 		tile.appendChild(createMaskIcon(this.icon));
 
 	// 		tile.keepOpen = true;
 	// 		tile.dataset.locked = false;
@@ -748,14 +753,13 @@ const QMtools = [
 	// 	// 	}, 1000);
 	// 	}
 	// },
-	{
-		name: 'open_image', 
+	'open_image': {
+		name: "open_image",
 		icon: "icons/image_open.svg", 
-		title: browser.i18n.getMessage('tools_OpenImage'),
+		title: i18n('tools_OpenImage'),
 		context: ["quickmenu", "sidebar"],
 		init: function() {
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
+			let tile = toolInit(this);
 
 			// enable/disable link button on very basic 'is it a link' rules
 			// function setDisabled() {
@@ -775,8 +779,6 @@ const QMtools = [
 			// document.addEventListener('updatesearchterms', e => {
 			// 	setDisabled();
 			// });
-
-			tile.action = this.action;
 						
 			return tile;
 		},
@@ -784,121 +786,90 @@ const QMtools = [
 
 		//	if (this.dataset.disabled === "true") return;
 
-			browser.runtime.sendMessage({
+			sendMessage({
 				action: "openTab", 
 				openMethod: getOpenMethod(e),
 				url:sb.value
 			});
 		}
 	},
-	{
-		name: 'download', 
+	'download': {
+		name: "download",
 		icon: "icons/download.svg", 
-		title: browser.i18n.getMessage('tools_Download'),
+		title: i18n('tools_Download'),
 		context: ["quickmenu", "sidebar"],
-		init: function() {
-			let tile = buildSearchIcon(null, this.title);
-			tile.appendChild(makeToolMask(this));
-
-			tile.action = this.action;
-						
-			return tile;
-		},
+		init: function() { return toolInit(this); },
 		action: function(e) {
 
-			browser.runtime.sendMessage({
+			sendMessage({
 				action: "download",
 				url:sb.value
 			});
 		}
+	},
+	'sort': {
+		name: "sort",
+		icon: "icons/sort.svg", 
+		title: i18n('sort') || "Sort",
+		context: ["quickmenu", "sidebar", "searchbar"],
+		keepOpen:true,
+		init: function() { return toolInit(this); },
+		action: async function(e) {
+			if ( qm.unsortedNode ) {
+				qm = await quickMenuElementFromNodeTree(qm.unsortedNode);
+				delete qm.unsortedNode;
+				window.tilesDraggable = window.tilesDraggableOld;
+				delete window.tilesDraggableOld;
+				setDraggable(qm);
+			} else {
+				window.tilesDraggableOld = window.tilesDraggable;
+
+				let unsortedNode = JSON.parse(JSON.stringify(qm.rootNode));
+				let sortedNode = sortNode(qm.rootNode, {sortSubfolders: true, sortFoldersTop:true});
+
+				traverseNodes( sortedNode, (node, parent) => {
+					if (node.type == 'separator') removeNode(node, parent);
+				});
+
+				qm = await quickMenuElementFromNodeTree(sortedNode);
+				qm.unsortedNode = unsortedNode;
+				
+				if ( !window.editMode ) {
+					window.tilesDraggable = false;
+					setDraggable(qm);
+				}
+			}
+
+			resizeMenu({openFolder: true});
+			qm.expandMoreTiles();
+		}
 	}
-];
-
-async function newMenuFromBookmarks() {
-	let nodes = await browser.runtime.sendMessage({action: "getBookmarksAsNodeTree"});
-	console.log(nodes);
-	qm = await quickMenuElementFromNodeTree(nodes);
 }
 
-function getToolTile(name) {
-	return document.querySelector(`[data-type="tool"][data-name="${name}"]`);
-}
-
+// updates a tool's locked state in the DOM and in quickMenuObject.toolLockStates
 function setToolLockedState(tool, status) {
 
-	toolStatuses[tool.name] = status;
 	document.querySelectorAll(`[data-type="tool"]`).forEach( t => {
 		if ( t.tool && t.tool.name === tool.name ) {
 			t.dataset.locked = status;
+			quickMenuObject.toolLockStates = quickMenuObject.toolLockStates || {};
+			quickMenuObject.toolLockStates[tool.name] = status;
 		}
 	});
+
+	// allow a short delay for the DOM to update before sending the updated quickMenuObject to the background script
+	// this is to avoid a quickMenuElementFromNodeTree(window.root); from quickmenu.js
+	setTimeout(() => {
+		sendMessage({
+			action: "updateQuickMenuObject", 
+			quickMenuObject: quickMenuObject
+		});
+	}, 100);
 }
 
-var toolStatuses = {};
-
-function makeMaskCanvas(url, color) {
-
-	return new Promise( (resolve, reject) => {
-
-		let img = new Image();
-
-		img.onload = () => {
-
-			var canvas=document.createElement("canvas");
-			var ctx=canvas.getContext("2d");
-			ctx.canvas.width = img.width;
-			ctx.canvas.height = img.height;
-			ctx.save();
-			
-			// draw the shape we want to use for clipping
-			ctx.drawImage(img, 0, 0);
-
-			// change composite mode to use that shape
-			ctx.globalCompositeOperation = 'source-in';
-
-			// draw the image to be clipped
-			// ctx.drawImage(img, 0, 0);
-
-			ctx.beginPath();
-			ctx.rect(0, 0, img.width, img.height);
-			ctx.fillStyle = color;
-			ctx.fill();
-			ctx.restore();
-			
-			let data = canvas.toDataURL("image/png");
-
-			if (data.length < 10) reject("BadDataURL");
-			else resolve(data);
-		}
-
-		img.onerror = function(err) { reject(err) }
-		
-		img.src = url;
-
-	});
-}
-
-function makeToolMask(tool) {
-	return makeMask(tool.icon);
-}
-
-function makeMask(img_url) {
-	let icon = document.createElement('div');
-	icon.className = "tool";
-	icon.style.setProperty('--mask-image', `url(${img_url})`);
-	return icon;
+function getUserTool(name) {
+	return userOptions.quickMenuTools.find( tool => tool.name === name );
 }
 
 const toolSelector = '[data-type="tool"]:not([data-nocolorinvert]), .tile[data-type="more"], .tile[data-type="less"]';
 
-function getBrightness(el) {
-
-	let rgbCSS = window.getComputedStyle(el, null).getPropertyValue('background-color');
-
-	let sep = rgbCSS.indexOf(",") > -1 ? "," : " ";
-  rgb = rgbCSS.substr(4).split(")")[0].split(sep);
-
- 	return Math.round(((parseInt(rgb[0]) * 299) +
-                      (parseInt(rgb[1]) * 587) +
-                      (parseInt(rgb[2]) * 114)) / 1000);
-}

@@ -14,13 +14,29 @@ var quickMenuObject = {
 	disabled: false,
 	mouseDownTargetIsTextBox: false,
 	mouseLastContextMenuTime:0,
-	contexts: []
+	contexts: [],
+	toolLockStates: {}
 };
 
 var userOptions = {};
+var killswitch = false; // global switch for disabling injected functions on the fly
+
 window.suspendSelectionChange = false;
 
-browser.runtime.sendMessage({action: "getUserOptions"}).then( uo => userOptions = uo);
+// window.addEventListener('click', () => {
+//   // Get the performance metrics for the current page document
+//   const [navigationEntry] = performance.getEntriesByType('navigation');
+
+//   if (navigationEntry) {
+//     if (navigationEntry.workerStart > 0) {
+//       console.log("✅ The page was loaded from a Service Worker cache!");
+//     } else {
+//       console.log("❌ The page was loaded directly from the network or HTTP cache.");
+//     }
+//   } else {
+//     console.log("Performance navigation timing not supported.");
+//   }
+// });
 
 browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
@@ -37,21 +53,65 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 			// send event to OpenAsLink tile to enable/disable
 			document.dispatchEvent(new CustomEvent('updatesearchterms'));
 
-			browser.runtime.sendMessage({
+			sendMessage({
 				action: "updateQuickMenuObject", 
 				quickMenuObject: quickMenuObject
 			});
+			break;
+
+		case "updateQuickMenuObject":
+
+			quickMenuObject = Object.assign(quickMenuObject, { 
+				keyDownTimer: quickMenuObject.keyDownTimer,
+				mouseDownTimer: quickMenuObject.mouseDownTimer,
+				mouseDownHoldTimer: quickMenuObject.mouseDownHoldTimer,
+				mouseCoords: quickMenuObject.mouseCoords,
+				screenCoords: quickMenuObject.screenCoords,
+				mouseCoordsInit: message.quickMenuObject.mouseCoordsInit,
+				mouseLastClickTime: Math.max(message.quickMenuObject.mouseLastClickTime, quickMenuObject.mouseLastClickTime),
+				lastSelectTime: Math.max(message.quickMenuObject.lastSelectTime, quickMenuObject.lastSelectTime),
+				lastSelectText: message.quickMenuObject.lastSelectText,
+				locked: message.quickMenuObject.locked,
+				searchTerms: message.quickMenuObject.searchTerms,
+				searchTermsObject: message.quickMenuObject.searchTermsObject,
+				disabled: message.quickMenuObject.disabled,
+				mouseDownTargetIsTextBox: message.quickMenuObject.mouseDownTargetIsTextBox,
+				mouseLastContextMenuTime:Math.max(message.quickMenuObject.mouseLastContextMenuTime, quickMenuObject.mouseLastContextMenuTime),
+				contexts:message.quickMenuObject.contexts,
+				toolLockStates: message.quickMenuObject.toolLockStates
+			});
+
 			break;
 
 		case "showNotification":
 			showNotification(message);
 			break;
 
-		case "copyRaw":
-			return copyRaw(message.autoCopy);
+		case "copy":
+			return CopyPaste.copy(null, (message.autoCopy || false));
+
+		case "getQuickMenuObject":
+			sendResponse(quickMenuObject);
+			break;
+
+		case "setThemeStyles":
+			const styleElement = getShadowRoot().querySelector('#themeStyles') || document.createElement('style');
+			styleElement.id = "themeStyles";
+			styleElement.textContent = message.css;
+			getShadowRoot().appendChild(styleElement);
 			break;
 	}
 });
+	
+	// init
+	sendMessage({action: "getUserOptions"}).then( uo => {
+		userOptions = uo;
+
+		createShadowRoot();
+		setZoomProperty();
+		Shortcut.addShortcutListener();
+		sendMessage({action: "injectComplete"});
+	});
 
 function getRawSelectedText(el) {
 	if (el && typeof el.selectionStart !== 'undefined') {
@@ -60,134 +120,66 @@ function getRawSelectedText(el) {
 		return el.value.substring(start, finish);
 	} else
 		return window.getSelection().toString().trim();
-
 }
 
 function getSelectedText(el) {
 	return getRawSelectedText(el).trim();
 }
 
-async function copyImage(imageURL){
-
-	const dataURI = await browser.runtime.sendMessage({action: "fetchURI", url: imageURL});
-	const blob = await (await fetch(dataURI)).blob();
-	const item = new ClipboardItem({ [blob.type]: blob });
-	navigator.clipboard.write([item]);
-}
-
-async function copyRaw(autoCopy) {
-
-	// if ( userOptions.autoCopyImages && quickMenuObject.searchTermsObject.image ) {
-	// 	console.log('attempting to copy image to clipboard');
-	// 	return copyImage(quickMenuObject.searchTermsObject.image);
-	// }
-
-	let rawText = getRawSelectedText(document.activeElement);
-
-	if ( !rawText ) rawText = quickMenuObject.searchTerms;
-
-	if ( !rawText ) return;
-
-	console.log('autoCopy', rawText);
-
-	try {
-		navigator.clipboard.writeText(rawText);
-	} catch (err) {
-
-		let active = document.activeElement;
-
-		save = () => {
-
-			if ( active && typeof active.selectionStart !== 'undefined' ) {
-				return {start: active.selectionStart, end: active.selectionEnd};
-			}
-		    const selection = window.getSelection();
-		    return selection.rangeCount === 0 ? null : selection.getRangeAt(0);
-		};
-
-		// Restore the selection
-		restore = (range) => {
-			if ( active && typeof active.selectionStart !== 'undefined' ) {
-				active.selectionStart = range.start;
-				active.selectionEnd = range.end;
-				active.focus();
-				return;
-			}
-		    const selection = window.getSelection();
-		    selection.removeAllRanges();
-		    selection.addRange(range);
-		};
-
-		window.suspendSelectionChange = true;
-
-		let activeRange = save();
-		
-		var t = document.createElement("textarea");
-
-		// Avoid scrolling to bottom
-		t.style.top = "-1000px";
-		t.style.left = "-1000px";
-		t.style.position = "fixed";
-		t.style.width = 0;
-		t.style.height = 0;
-		t.style.display = "none";
-
-		t.value = rawText;
-
-		document.body.appendChild(t);
-		t.focus();
-		t.select();
-
-		try {
-			document.execCommand('copy');
-		} catch (_err) {
-			console.log(_err);
-		}
-
-		document.body.removeChild(t);
-
-		restore(activeRange);
-		active.focus();
-
-		console.log('autoCopy');
-
-		// delay required in Waterfox
-		setTimeout(() => window.suspendSelectionChange = false, 10);
-
-	}
-}
-
 function getContexts(el, e) {
 
-	if ( !el ) return [];
+	let co = getContextsObject(el, e);
 
-	let contexts = [];
+	let c = [];
+	for ( let key in co ) {
+		if ( co[key] ) c.push(key);
+	}
 
-	if ( el instanceof HTMLImageElement || getImage(el) ) contexts.push('image');
-	if ( el instanceof HTMLAudioElement ) contexts.push('audio');
-	if ( el instanceof HTMLVideoElement ) contexts.push('video');
-	if ( el.closest && el.closest('a')) contexts.push('link');
-	if ( getSelectedText(el)) contexts.push('selection');
+	if ( co.linkText && getLinkMethod(e) === 'text' && !c.includes("selection") ) c.push("selection");
 
-	if ( e && contexts.includes("link") && getLinkMethod(e) === 'text')
-		contexts.push("selection");
+	if ( c.length > 2) c = c.filter(_c => _c !== "frame" );
+	if ( c.length > 1) c = c.filter(_c => _c !== "page" );
 
-	if ( !contexts.length )
-		if ( el.nodeName === 'IFRAME' || el.ownerDocument.defaultView != top ) contexts.push('frame');
+	return c;
+}
 
-	if ( !contexts.length )
-		contexts.push('page');
+function getContextsObject(el, e) {
+	let o = {};
+	["audio", "frame", "image", "link", "page", "selection", "video"].forEach(c => o[c] = null);
+
+	if ( !el ) return o;
+
+	o['image'] = getImage(el);
+	if ( el instanceof HTMLAudioElement ) o['audio'] = el.src;
+	if ( el instanceof HTMLVideoElement ) o['video'] = el.src;
+
+	if ( el.closest && el.closest('a')) {
+		o['link'] = el.closest('a').href;
+		o['linkText'] = el.closest('a').innerText;
+	}
+
+	// replace thumbnails with source
+	// if ( false && o['link'] && isURLImage(o['link']) ) {
+	// 	console.log('thumbnail found');
+	// 	o['image'] = o['link'];
+	// }
 	
-	return contexts;
+	o['selection'] = getSelectedText(el);
+
+	if ( el.nodeName === 'IFRAME' || ( el.ownerDocument && el.ownerDocument.defaultView != top ) ) o['frame'] = window.location.href;
+
+	o['page'] = window.location.href;
+	
+	return o;
 }
 
 // update searchTerms when selecting text and quickMenuObject.locked = true
-document.addEventListener("selectionchange", ev => {
+document.addEventListener("selectionchange", e => {
 
 	if ( window.suspendSelectionChange ) return;
 
 	// debouncer is causing issues on double-click selection with qm ( empty terms )
-	if ( isTextBox(ev.target) ) return false;
+	if ( isTextBox(document.activeElement) ) return false;
 
 	// reset before the debounce
 	quickMenuObject.lastSelectTime = Date.now();
@@ -206,33 +198,55 @@ document.addEventListener("selectionchange", ev => {
 
 		quickMenuObject.searchTerms = searchTerms;
 		
-		browser.runtime.sendMessage({action: "updateSearchTerms", searchTerms: searchTerms});
-		browser.runtime.sendMessage({action: 'updateContextMenu', searchTerms: searchTerms, currentContexts: getContexts(e.target, e)});
+		sendMessage({action: "updateSearchTerms", searchTerms: searchTerms, searchTermsObject: getContextsObject(e.target, e)});
+		sendMessage({action: 'updateContextMenu', searchTerms: searchTerms, currentContexts: getContexts(e.target, e), ctrlKey:e.ctrlKey});
 
 	}, 250, "selectionchangedebouncer");
 });
 
+document.addEventListener('mouseup', e => {
+	// left-button only
+	if ( e.button !== 0 ) return;
+
+	if ( !isTextBox(document.activeElement) ) return false;
+	
+	let searchTerms = getSelectedText(e.target);
+
+	if (searchTerms) {
+		quickMenuObject.searchTerms = searchTerms;
+		sendMessage({action: "updateSearchTerms", searchTerms: searchTerms, searchTermsObject: getContextsObject(e.target, e), input:true});
+		sendMessage({action: 'updateContextMenu', searchTerms: searchTerms, currentContexts: getContexts(e.target, e), ctrlKey:e.ctrlKey});
+	}
+
+});
 // selectionchange handler for input nodes
-for (let el of document.querySelectorAll("input, textarea, [contenteditable='true']")) {
-	el.addEventListener('mouseup', e => {
+// for (let el of document.querySelectorAll("input, textarea, [contenteditable='true']")) {
+// 	el.addEventListener('mouseup', e => {
 
-		if ( !isTextBox(e.target) ) return false;
+// 		// left-button only
+// 		if ( e.button !== 0 ) return;
+
+// 		if ( !isTextBox(e.target) ) return false;
 		
-		let searchTerms = getSelectedText(e.target);
+// 		let searchTerms = getSelectedText(e.target);
 
-		if (searchTerms) {
-			quickMenuObject.searchTerms = searchTerms;
-			browser.runtime.sendMessage({action: "updateSearchTerms", searchTerms: searchTerms, input:true});
-			browser.runtime.sendMessage({action: 'updateContextMenu', searchTerms: searchTerms, currentContexts: getContexts(e.target, e)});
-		}
+// 		if (searchTerms) {
+// 			quickMenuObject.searchTerms = searchTerms;
+// 			sendMessage({action: "updateSearchTerms", searchTerms: searchTerms, searchTermsObject: getContextsObject(e.target, e), input:true});
+// 			sendMessage({action: 'updateContextMenu', searchTerms: searchTerms, currentContexts: getContexts(e.target, e), ctrlKey:e.ctrlKey});
+// 		}
 
-	});
-}
+// 	});
+// }
 
 // Relabel context menu root on mousedown to fire before oncontextmenu
-window.addEventListener('mousedown', e => {
+window.addEventListener('mousedown', async e => {
 
-	if ( e.which !== 3 ) return false;
+	if ( e.button !== 2 ) return false;
+
+	// check for widgets and cancel
+	let csw = document.getElementById("contextsearch-widgets");
+	if ( csw && csw.contains(e.target) ) return;
 
 	let searchTerms = getSelectedText(e.target) || linkOrImage(e.target, e) || "";
 
@@ -240,18 +254,23 @@ window.addEventListener('mousedown', e => {
 		searchTerms = e.target.innerText.trim();
 	}
 	
-	browser.runtime.sendMessage({action: "updateSearchTerms", searchTerms: searchTerms});
-	browser.runtime.sendMessage({action: 'updateContextMenu', searchTerms: searchTerms, currentContexts: getContexts(e.target)});
+	sendMessage({action: "updateSearchTerms", searchTerms: searchTerms, searchTermsObject: getContextsObject(e.target, e)});
+	sendMessage({action: 'updateContextMenu', searchTerms: searchTerms, currentContexts: getContexts(e.target), linkMethod:getLinkMethod(e), ctrlKey:e.ctrlKey});
 });
 
 function linkOrImage(el, e) {
 	
-	let link = getLink(el, e);
-	let img = getImage(el, e);
+	let link = userOptions.quickMenuOnLinks ? getLink(el, e) : "";
+	let img = userOptions.quickMenuOnImages ? getImage(el, e) : "";
 
-	if ( img && userOptions.quickMenuOnImages ) return img;
+	if ( e && e.ctrlKey && link && img /* && userOptions.toggleLinksAndImagesWithCtrl */) {
+		console.log('found link and image - using link ( CTRL )');
+		return link;
+	}
+
+	if ( img ) return img;
 	
-	if ( link && userOptions.quickMenuOnLinks ) return link;
+	if ( link ) return link;
 
 	if ( el instanceof HTMLVideoElement && userOptions.quickMenuOnVideos )
 		return el.currentSrc || el.src;
@@ -276,104 +295,6 @@ function offset(elem) {
     }
 
     return { left: x, top: y };
-}
-
-function repositionOffscreenElement( element, padding ) {
-
-	padding = padding || { top:0, bottom:0, left:0, right:0 };
-
-	let fixed = window.getComputedStyle( element, null ).getPropertyValue('position') === 'fixed' ? true : false;
-	
-	let originalTransition = element.style.transition || null;
-	// let originalDisplay = element.style.display || null;
-	// element.style.transition = 'none';
-
-//	element.style.display = 'none';
-
-	element.style.maxHeight = element.style.maxWidth = 0;
-
-	// move if offscreen
-	let scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
-	let scrollbarHeight = window.innerHeight - document.documentElement.clientHeight;
-	
-	element.style.maxHeight = element.style.maxWidth = null;
-	
-	// element.style.display = originalDisplay;
-
-
-	element.style.transition = 'all .15s';
-	
-	let rect = element.getBoundingClientRect();
-	
-	if ( ! fixed ) {
-		
-		let maxWidth = Math.min(window.innerWidth, document.body.getBoundingClientRect().right);
-		let maxHeight = Math.min(window.innerHeight, document.body.getBoundingClientRect().bottom);
-		
-		if (rect.y < 0) 
-			element.style.top = Math.max(parseFloat(element.style.top) - rect.y, 0) + padding.top + "px";
-		
-		if (rect.bottom > window.innerHeight) 
-			element.style.top = parseFloat(element.style.top) - ((rect.y + rect.height) - window.innerHeight) - scrollbarHeight - padding.bottom + "px";
-		
-		if (rect.x < 0) 
-			element.style.left = Math.max(parseFloat(element.style.left) - rect.x, 0) + padding.left + "px";
-		
-		if (rect.right > maxWidth ) 
-			element.style.left = parseFloat(element.style.left) - ((rect.x + rect.width) - maxWidth) - padding.right + "px";
-
-		return;
-	}
-	
-	if ( rect.bottom > window.innerHeight - scrollbarHeight ) {
-		if ( element.style.bottom )
-			element.style.bottom = "0";
-		else 
-			element.style.top = (window.innerHeight - scrollbarHeight - rect.height) + "px";
-		
-		// console.log('bottom overflow');
-	}
-
-	if (rect.top < 0) {
-		if ( element.style.bottom ) 
-			element.style.bottom = (window.innerHeight - rect.height) + "px";
-		else
-			element.style.top = "0";
-		
-		// console.log('top overflow');
-	}
-	
-	if ( rect.right > window.innerWidth - scrollbarWidth ) {
-		if ( element.style.right )
-			element.style.right = "0";
-		else 
-			element.style.left = (window.innerWidth - scrollbarWidth - rect.width) + "px";
-		
-		// console.log('right overflow');
-	}
-	
-	if ( rect.left < 0 ) {
-		if ( element.style.right ) 
-			element.style.right = (window.innerWidth - rect.width) + "px";
-		else
-			element.style.left = "0";
-		
-		// console.log('left overflow');
-	}
-
-	runAtTransitionEnd(element, ["top", "bottom", "left", "right"], () => {
-		element.style.transition = originalTransition;
-	})
-	
-	// if (rect.y + rect.height > window.innerHeight) 
-		// element.style.top = parseFloat(element.style.top) - ((rect.y + rect.height) - window.innerHeight) - scrollbarHeight + "px";
-	
-	// if (rect.left < 0) 
-		// element.style.left = (parseFloat(element.style.left) - rect.x) + "px";
-	
-	// if (rect.x + rect.width > window.innerWidth) 
-		// element.style.left = parseFloat(element.style.left) - ((rect.x + rect.width) - window.innerWidth) - scrollbarWidth + "px";
-
 }
 
 function getLinkText(el) {
@@ -456,7 +377,6 @@ function showNotification(message) {
 	close = () => {
 		runAtTransitionEnd(n, ['opacity'], () => {
 			document.body.removeChild(n);
-			delete n;
 		});
 		
 		n.style.opacity = 0;
@@ -466,71 +386,115 @@ function showNotification(message) {
 	
 	n.onclick = function() {
 		document.body.removeChild(n);
-		delete n;
 	}
 
 	return n;
 }
 
 function checkContextMenuEventOrderNotification() {
-	let n = showNotification({msg:"", sticky:true});
 
-	let yes = document.createElement('a');
-	yes.innerText = browser.i18n.getMessage('yes');
-	yes.href = "#";
+	let html = `
+		<header><img id="img_logo" />ContextSearch web-ext</header>
+		<div>
+			You opened the Quick menu by using the right mouse button and it appears your browser wants to open the default context menu<br><br>
+		</div>
+		<div class="o" id="keepBoth">
+			<span>&check;</span> Keep the default settings (both menus may open)
+		</div>
+		<div class="o" id="doubleClick">
+			<span>&check;</span> Move the browser context menu to open on double-click
+		</div>
+		<div class="o" id="disableQuickMenu">
+			<span>&check;</span> Disable the Quick Menu and keep the default context menu
+		</div>
+		<div class="o" id="openSettings">
+			<span>&check;</span> See more options for opening the Quick Menu
+		</div>
+		<footer>
+			You can change this setting any time in options
+		</footer>
+	`;
 
-	let no = document.createElement('a');
-	no.innerText = browser.i18n.getMessage('no');
-	no.href="#";
+	let dialog = document.createElement('dialog');
+	dialog.className = "CS_dialog";
+	getShadowRoot().appendChild(dialog);
 
-	let content = n.querySelector('.content');
-	content.innerText = browser.i18n.getMessage('checkContextMenuOrderNotification');
-	n.appendChild(yes);
-	n.appendChild(document.createTextNode(" / "));
-	n.appendChild(no);
+	// unsafe innerHTML fix
+	appendSanitizedHTML(html, dialog);
 
-	no.onclick = function() {
-		userOptions.checkContextMenuEventOrder = false;
-		browser.runtime.sendMessage({action: "saveUserOptions", userOptions: userOptions, source: "checkContextMenuEventOrderNo"});
+	let content = document.createElement('div');
+	content.className = "content";
+	dialog.appendChild(content);
+
+	let keepBoth = dialog.querySelector('#keepBoth');
+	let doubleClick = dialog.querySelector('#doubleClick');
+	let openSettings = dialog.querySelector('#openSettings');
+	let disableQuickMenu = dialog.querySelector('#disableQuickMenu');
+	dialog.querySelector('#img_logo').src = browser.runtime.getURL("icons/logo_notext.svg");
+
+	userOptions.contextMenuOnMouseDown = true;
+
+	const close = () => {
+		dialog.close();
+		dialog.parentNode.removeChild(dialog);
 	}
 
-	yes.onclick = function() {
+	keepBoth.onclick = function() {
+		userOptions.checkContextMenuEventOrder = false;
+		userOptions.quickMenuMoveContextMenuMethod = "";
+		sendMessage({action: "saveUserOptions", userOptions: userOptions, source: "checkContextMenuEventOrderNo"});
+		close();
+	}
+
+	doubleClick.onclick = function() {
 		userOptions.checkContextMenuEventOrder = false;
 		userOptions.quickMenuMoveContextMenuMethod = "dblclick";
-		browser.runtime.sendMessage({action: "saveUserOptions", userOptions: userOptions, source: "checkContextMenuEventOrderYes"});
+		sendMessage({action: "saveUserOptions", userOptions: userOptions, source: "checkContextMenuEventOrderYes"});
+		close();
 	}
 
+	disableQuickMenu.onclick = function() {
+		userOptions.quickMenu = false;
+		sendMessage({action: "saveUserOptions", userOptions: userOptions, source: "checkContextMenuEventOrderYes"});
+		close();
+	}
+
+	openSettings.onclick = function() {
+		userOptions.checkContextMenuEventOrder = false;
+		sendMessage({action: "saveUserOptions", userOptions: userOptions, source: "checkContextMenuEventOrderYes"});
+		sendMessage({action: "openOptions", hashurl: "#quickMenu"});
+		close();
+	}
+	
+	dialog.showModal();
 }
 
 // set zoom attribute to be used for scaling objects
 function setZoomProperty() {
 	let el = getShadowRoot().host || document.documentElement;
+	
 	el.style.setProperty('--cs-zoom', window.devicePixelRatio);
+	el.style.setProperty('--cs-scale', 'calc( 1 / var(--cs-zoom,1) * var(--cs-custom-scale,1))');
 }
 
 document.addEventListener('zoom', setZoomProperty);
-
-// apply global user styles for /^[\.|#]CS_/ matches in userStyles
-browser.runtime.sendMessage({action: "addUserStyles", global: true });
 
 // menuless hotkey
 function checkForNodeHotkeys(e) {
 
 	if ( 
 		!userOptions.allowHotkeysWithoutMenu ||
-		isTextBox(e.target) ||
-		e.shiftKey || e.ctrlKey || e.altKey || e.metaKey
+		isTextBox(e.target)
 	) return false;
 
 	let searchTerms = getSearchTermsForHotkeys(e);
 
 	if ( !searchTerms ) return false;
-
-	let node = findNode( userOptions.nodeTree, n => n.hotkey === e.keyCode );
-
+	
+	let node = Shortcut.getNodeFromEvent(e);
 	if ( !node ) return false;
 
-	browser.runtime.sendMessage({
+	sendMessage({
 		action: "search", 
 		info: {
 			node: node,
@@ -543,31 +507,62 @@ function checkForNodeHotkeys(e) {
 
 function getSearchTermsForHotkeys(e) {
 	let el = document.elementFromPoint(quickMenuObject.mouseCoords.x, quickMenuObject.mouseCoords.y);
+
 	let img =  userOptions.allowHotkeysOnImages ? getImage(el) : null;
 	let link = userOptions.allowHotkeysOnLinks ? getLink(el) : null;
+	let page = userOptions.allowHotkeysOnPage ? window.location.href : null;
 
 	if ( el instanceof HTMLAudioElement || el instanceof HTMLVideoElement ) 
 		link = el.currentSrc || el.src;
 
-	return getSelectedText(e.target) || img || link || "";
+	return getSelectedText(e.target) || img || link || page || "";
 }
 
 function createShadowRoot() {
 
-	if ( typeof document.documentElement.shadowRoot === 'undefined' ) {
-		document.body.getElementById = (id) => document.querySelector('#' + id);
-		return;
+	let sr = document.querySelector('contextsearch-widgets')?.shadowRoot;
+	if ( sr ) return sr;
+
+	const addStyling = el => {
+
+		const cssFiles = ["/inject_widgets.css", "/inject_sidebar.css" ];
+		
+		cssFiles.forEach( css => {
+			let link = document.createElement('link');
+			link.rel = 'stylesheet';
+			link.href = browser.runtime.getURL(css);
+			el.appendChild(link);
+		});
+
+		if ( userOptions.userStylesEnabled ) {
+			let style = document.createElement('style');
+			style.textContent = userOptions.userStylesGlobal || "";
+			style.id = "CS_userStylesGlobal";
+			el.appendChild(style);
+		}
 	}
 
-	if ( document.querySelector('contextsearch-widgets')) return;
+	if ( typeof document.documentElement.shadowRoot === 'undefined' ) {
+		document.body.getElementById = (id) => document.querySelector('#' + id);
+		addStyling(document.head);
+		return document.body;
+	}
 
-	let div = document.createElement('contextsearch-widgets');
-	document.documentElement.appendChild(div);
-	let shadow = div.attachShadow({mode: 'open'})
-		.innerHTML = `
-      <style>
-        :host { all: initial; }
-      </style>`;
+	if ( !document.querySelector('contextsearch-widgets')) {
+		let div = document.createElement('contextsearch-widgets');
+		div.id = "contextsearch-widgets";
+		document.documentElement.appendChild(div);
+		div.attachShadow({mode: 'open'});
+		div.shadowRoot.innerHTML = `
+	    <head>
+		  <style>
+	        :host { all: initial !important; }
+	      </style>
+		</head>`;
+
+		addStyling(div.shadowRoot);
+		return div.shadowRoot;
+	} 
 }
 
 function getShadowRoot() {
@@ -575,23 +570,126 @@ function getShadowRoot() {
 	let div = document.querySelector('contextsearch-widgets');
 
 	if ( div && div.shadowRoot ) return div.shadowRoot;
-	else return document.body || null;
+	else return createShadowRoot();
 }
 
-document.addEventListener('keydown', e => {
-	if ( e.key === "Esc" ) {
-		let tool = userOptions.quickMenuTools.find( _tool => _tool.name === "repeatsearch" );
+function modifySearchTerms() {
+	let modifiedTemplate = prompt("Enter a modified template to use with repeat searches", "%s");
 
-		if ( tool && tool.on ) {
-			tool.on === false;
-			saveUserOptions();
+	if ( modifiedTemplate ) {
+		quickMenuObject.modifiedTemplate = modifiedTemplate;
+		sendMessage({
+			action: "updateQuickMenuObject", 
+			quickMenuObject: quickMenuObject
+		});
+	}
+	// let dialog = document.createElement('dialog');
+	// getShadowRoot().appendChild(dialog);
+	// dialog.innerHTML = `show
+	// <input type="text" />
+	// <button>OK</button><button>Cancel</button>`;
+
+	// dialog.showModal();
+}
+
+function messageFrame(frame, msg) {
+	frame.contentWindow.postMessage(msg, browser.runtime.getURL(frame.src));
+}
+
+// track mouse position
+document.addEventListener("mousemove", e => {
+	quickMenuObject.mouseCoords = {x: e.clientX, y: e.clientY};
+	quickMenuObject.screenCoords = {x: e.screenX, y: e.screenY};
+
+	screenCoords = {x: e.screenX, y: e.screenY};
+}, {capture: true});
+
+document.addEventListener('keydown', e => {
+	if ( e.key === "Escape" ) {
+
+		killswitch = true;
+
+		// disable repeatsearch
+		if ( userOptions.quickMenuRepeatSearchDisableOnEscape ) {
+			let tool = getUserTool("repeatsearch");
+
+			if ( tool && tool.on ) {
+				tool.on = false;
+				debug("repeatsearch disabled");
+				sendMessage({action: "saveUserOptions", userOptions: userOptions});
+
+				quickMenuObject.modifiedTemplate = null;
+				sendMessage({action: "updateQuickMenuObject", quickMenuObject: quickMenuObject});
+			}
 		}
 	}
 });
 
-createShadowRoot();
-setZoomProperty();
+// {
 
-window.hasRun = true;
+// 	document.addEventListener('keydown', e => {
 
-browser.runtime.sendMessage({action: "injectComplete"});
+// 		if ( !userOptions.developerMode ) return;
+		
+// 		if ( e.key === "s" && e.ctrlKey && e.altKey) {
+// 			let f = document.createElement('iframe');
+// 			f.setAttribute('allowtransparency', true);
+// 			f.style="border:none;position:fixed;width:100vw;height:100vh;z-index:999;top:0;bottom:0;left:0;right:0;transform:scale(calc(1.5/var(--cs-zoom)))";
+// 			f.src = browser.runtime.getURL('/speedDial.html?id=');
+
+// 			getShadowRoot().appendChild(f);
+
+// 			window.addEventListener('message', e => {
+// 				if ( e.data.action && e.data.action === "close") {
+// 					f.parentNode.removeChild(f);
+// 				}
+// 			});
+// 		}
+// 	});
+// }
+
+document.addEventListener("fullscreenchange", e => {
+	let div = document.querySelector('contextsearch-widgets');
+	if ( div ) div.classList.toggle('CS_hide', document.fullscreen);
+	else {
+		let sb = getSideBar ? getSideBar() : null;
+		let ot = getOpeningTab ? getOpeningTab() : null;
+		let nb = getNavBar ? getNavBar() : null;
+		let fb = getFindBar ? getFindBar() : null;
+
+		[sb, ot, nb, fb].forEach( el => { 
+	  		if ( el ) el.classList.toggle('CS_hide', document.fullscreen);
+	  	});
+
+	}
+});
+
+// mouse click paste for input boxes
+{
+	if ( userOptions.pasteOnMouseButton != -1 ) {
+		document.addEventListener('mousedown', async e => {
+
+			if ( e.button != userOptions.pasteOnMouseButton) return;
+
+			let editBox = e.target.closest('INPUT, TEXTAREA, [contenteditable]');
+
+			if ( !editBox ) return;
+
+			e.preventDefault();
+
+			let clipboard = await CopyPaste.read();
+
+			if ( !clipboard ) return;
+
+	    	if (editBox.selectionStart || editBox.selectionStart == 0) {
+		        var startPos = editBox.selectionStart;
+		        var endPos = editBox.selectionEnd;
+		        editBox.value = editBox.value.substring(0, startPos)
+		            + clipboard
+		            + editBox.value.substring(endPos, editBox.value.length);
+		    } else {
+		        editBox.value += clipboard;
+		    }
+		});
+	}
+}

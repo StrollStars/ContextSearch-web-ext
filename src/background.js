@@ -1,30 +1,79 @@
+function hasUserScriptsExecute() {
+	const browserApi = typeof chrome !== "undefined" ? chrome : typeof browser !== "undefined" ? browser : undefined;
+	return typeof browserApi?.userScripts?.execute === 'function';
+}
+
+// chrome - run a quick check for loaded objects
+if ( typeof importScripts === 'function' && typeof findNode === 'undefined' ) {
+	importScripts(
+		"lib/browser-polyfill.min.js",
+		"utils.js",
+		"update_useroptions.js",
+		"opensearch.js",
+		"lib/encoding-indexes.js",
+		"lib/encoding.min.js",
+		"defaultEngines.js",
+		"bookmarks.js",
+		"defaultUserOptions.js",
+		"contexts.js",
+		"searchActions.js",
+		"nodes.js",
+		"omnibox.js",
+		"searchEngineUtils.js",
+		"keyTable.js",
+		"TabHighlighter.js",
+		"Shortcuts.js",
+		"tools.js",
+		"contextMenu.js"
+	)
+}
+
+// global variables
+
 // context menu entries need to be tracked to be updated
-window.contextMenuMatchRegexMenus = [];
-window.contextMenuSearchTerms = "";
-window.tabTerms = [];
+self.contextMenuMatchRegexMenus = [];
+self.tabTerms = [];
+self.searchTerms = "";
+self.searchTermsObject = {};
+self.popupWindows = [];
 
-var userOptions = {};
+var userOptions = JSON.parse(JSON.stringify(defaultUserOptions));
 var highlightTabs = [];
-var isAndroid = false;;
+var platformInfo = null;
+var isLoadingUserOptions = false;
+var tabHighlighter = new TabHighlighter();
 
-(async() => {
-	let info = await browser.runtime.getPlatformInfo();
-	if ( info && info.os === "android")
-		isAndroid = true;
-})();
+// tracks tabs by index that have findbar search results when searching all tabs
+// var markedTabs = [];
+
+browser.runtime.getPlatformInfo().then( info => platformInfo = info );
 
 // init
 (async () => {
+	isLoadingUserOptions = true;
 	await loadUserOptions();
-	console.log("userOptions loaded. Updating objects");
+	debug("userOptions loaded. Updating objects");
 	userOptions = await updateUserOptionsVersion(userOptions);
+	await repairNodeTree(userOptions.nodeTree, false);
 	await browser.storage.local.set({"userOptions": userOptions});
 	await checkForOneClickEngines();
 	await buildContextMenu();
 	resetPersist();
 	setIcon();
-	document.dispatchEvent(new CustomEvent("loadUserOptions"));
-})();
+	isLoadingUserOptions = false;
+
+	// permission and userScripts.execute checks run in function
+	registerAllUserScripts();
+
+	// service worker pinger
+	keepBackgroundAlive();
+})().catch(error => console.error("ContextSearch: initialization failed", error));
+
+// catch permissions added for Firefox
+browser.permissions.onAdded.addListener( async permissions => {	
+	if ( permissions.userScripts)
+		updateUserScripts();
+});
 
 // listeners
 if ( browser.contextMenus ) // catch android
@@ -32,6 +81,11 @@ if ( browser.contextMenus ) // catch android
 
 // domain follower highlighting
 browser.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+
+	if ( isLoadingUserOptions ) return;
+
+	// skip data URIs
+	if ( typeof tab.url !== "string" || tab.url.startsWith("data:") ) return;
 
 	if ( !userOptions.highLight.followDomain && !userOptions.highLight.followExternalLinks ) return;
 
@@ -42,11 +96,8 @@ browser.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 	let highlightInfo = highlightTabs.find( ht => ( ht.tabId === tabId || ht.tabId === tab.openerTabId ) && ( ( userOptions.highLight.followExternalLinks && ht.domain !== url.hostname ) || ( userOptions.highLight.followDomain && ht.domain === url.hostname ) ) );
 	
 	if ( highlightInfo ) {
-		console.log('found openerTabId ' + tab.openerTabId + ' in hightlightTabs');
-
-		waitOnInjection(tabId).then(value => {
-			highlightSearchTermsInTab(tab, highlightInfo.searchTerms);
-		});
+		debug('found openerTabId ' + tab.openerTabId + ' in hightlightTabs');
+		highlightSearchTermsInTab(tab, highlightInfo.searchTerms);
 	}
 });
 
@@ -57,11 +108,32 @@ browser.tabs.onRemoved.addListener(tabId => {
 browser.tabs.onRemoved.addListener(tabId => removeTabTerms(tabId));
 browser.tabs.onActivated.addListener(info => deactivateTabTerms(info.tabId));
 browser.tabs.onActivated.addListener(info => {
-	if ( userOptions.quickMenuCloseOnTabChange ) {
-		browser.tabs.sendMessage(info.previousTabId, {action: "cancelQuickMenuRequest", allFrames:true}).then(() => {}, () => {});
+	if ( userOptions.quickMenuCloseOnTabChange && typeof info.previousTabId !== 'undefined' ) {
+		browser.tabs.sendMessage(info.previousTabId, {action: "cancelQuickMenuRequest"}).then(() => {}, () => {});
 		browser.tabs.sendMessage(info.previousTabId, {action: "closeQuickMenuRequest"}).then(() => {}, () => {});
 	}
-})
+});
+
+{	// popup window listeners
+	let handler = async (id) => {
+		// not a CS popup window
+		if ( !self.popupWindows.includes(id) ) return;
+
+		let w = await browser.windows.get(id);
+		userOptions.popupWindow.height = w.height + "px";
+		userOptions.popupWindow.width = w.width + "px";
+		userOptions.popupWindow.left = w.left + "px";
+		userOptions.popupWindow.top = w.top + "px";
+		notify({action: "saveUserOptions", userOptions:userOptions});
+	}
+
+	browser.windows.onFocusChanged.addListener(async id => handler(id));
+
+	browser.windows.onRemoved.addListener(id => {
+		self.popupWindows = self.popupWindows.filter(_id => _id !== id );
+		//handler(id);
+	});
+}
 
 browser.runtime.onMessage.addListener(notify);
 
@@ -70,8 +142,8 @@ browser.runtime.onInstalled.addListener( details => {
 	// details.reason = 'install';
 	// Show new features page
 	
-	document.addEventListener('loadUserOptions', () => {
-
+	self.addEventListener('loadUserOptions', () => {
+	
 	/*
 		if (
 			details.reason === 'update' 
@@ -93,13 +165,28 @@ browser.runtime.onInstalled.addListener( details => {
 			browser.tabs.create({
 				url: "/options.html#engines"
 			}).then(_tab => {
-				browser.tabs.executeScript(_tab.id, {
-					code: `cacheAllIcons()`
+				_executeScript({
+					func: () => cacheAllIcons(),
+					tabId: _tab.id
 				});
 			});
 		}
-	});
+	}, {once: true});
 });
+
+// init content scripts from background page vs manifest. Currently, this is a redundant injection for all frames, but it is needed for iframes that are dynamically created after page load. The content script will only be injected once per frame.
+// browser.tabs.onUpdated.addListener((tabId, changeInfo, tabInfo) => {
+
+// 	console.log("Tab updated:", tabId, changeInfo, tabInfo);
+// 	if ( changeInfo.status !== 'complete' ) return;
+
+// 	_executeScript({
+// 		tabId: tabId,
+// 		file: "init_content.js", 
+// 		allFrames: true, 
+// 		runAt: "document_start"
+// 	}, true)
+// });
 
 // trigger zoom event
 browser.tabs.onZoomChange.addListener( async zoomChangeInfo => {
@@ -108,19 +195,16 @@ browser.tabs.onZoomChange.addListener( async zoomChangeInfo => {
 
 	if ( !isValidHttpUrl(tab.url) ) return;
 
-	browser.tabs.executeScript( zoomChangeInfo.tabId, {
-		code: 'document.dispatchEvent(new CustomEvent("zoom"));'
-	}).then(() => {}, err => console.log(err));
+	_executeScript({
+		func: () => document.dispatchEvent(new CustomEvent("zoom")),
+		tabId: zoomChangeInfo.tabId
+	}).catch(error => console.log(error))
 });
 
 async function notify(message, sender, sendResponse) {
 
-	try {
-		console.log(sender.tab.id, sender.tab.url, message.action);
-	} catch (error) {}
-
 	function sendMessageToTopFrame() {
-		return browser.tabs.sendMessage(sender.tab.id, message, {frameId: 0});
+		return browser.tabs.sendMessage(sender.tab.id, message, {frameId: 0}).catch(error => debug(error));
 	}
 	
 	function sendMessageToAllFrames() {
@@ -135,35 +219,51 @@ async function notify(message, sender, sendResponse) {
 		await browser.tabs.query({currentWindow: true, active: true}).then(onFound, onError);
 	}
 
+	try {
+		//console.log(sender.tab.id, sender.tab.url, message.action);
+	} catch (error) {}
+
 	if ( message.sendMessageToTopFrame ) {
 		return sendMessageToTopFrame();
 	}
 
-	switch(message.action) {
+	if ( message.sendMessageToAllFrames ) {
+		return sendMessageToAllFrames();
+	}
 
-		case "saveUserOptions":
-			userOptions = message.userOptions;
+	const messageHandlers = {
+		saveUserOptions: async() => {
+		//	debounce(async () => {
+				userOptions = message.userOptions;
 
-			console.log("saveUserOptions", message.source || "", sender.tab.url);
+				console.log("saveUserOptions", message.source || "", sender.tab.url);
 
-			return browser.storage.local.set({"userOptions": userOptions}).then(() => {
-				notify({action: "updateUserOptions"});
-			});
-			break;
-			
-		case "updateUserOptions":
-
+				return browser.storage.local.set({"userOptions": userOptions}).then(() => {
+					notify({action: "updateUserOptions", source: sender});
+				});
+		//	}, 250, "saveUserOptions");
+		//	return;
+		}, 
+		updateUserOptions: async() => {
 			debounce(async () => {
 				console.log('updateUserOptions');
 				let tabs = await getAllOpenTabs();
 				for (let tab of tabs) {
-					browser.tabs.sendMessage(tab.id, {"userOptions": userOptions}).catch( error => {/*console.log(error)*/});	
+					if ( tab.discarded ) continue;
+					browser.tabs.sendMessage(tab.id, {"userOptions": userOptions, source: message.source}).catch( error => {/*console.log(error)*/});	
 				}
 				buildContextMenu();
 			}, 1000, "updateUserOptionsTimer");
-			break;
-			
-		case "openOptions":
+
+			if ( typeof browser.userScripts?.execute !== 'function' ) {
+				debounce(async () => {
+					console.log('updateUserScripts');
+					updateUserScripts();
+				}, 2000, "updateUserScriptsTimer");
+			}
+			return;
+		}, 
+		openOptions: async() => { 
 			let optionsPageURL = browser.runtime.getURL("/options.html");
 			let optionsPage = await browser.tabs.query({url: optionsPageURL + "*"});
 
@@ -178,106 +278,63 @@ async function notify(message, sender, sendResponse) {
 			}
 			return browser.tabs.create({
 				url: browser.runtime.getURL("/options.html" + (message.hashurl || "")) 
-			});
-			break;
-			
-		case "quickMenuSearch":
-		case "search":
+			});			
+		}, 
+		search: async() => {
+			console.log("message, sender", message, sender);
 			message.info.tab = sender.tab;
 			return openSearch(message.info);
-			break;
-			
-		case "enableContextMenu":
+		},
+		enableContextMenu: async() => {
 			userOptions.contextMenu = true;
-			buildContextMenu();
-			break;
-
-		case "fetchURI":
-			return new Promise(r => {
-				let start = Date.now();
-				let img = new Image();
-				img.onload = async function() {
-					let dataURI = await imageToBase64(img);
-					r(dataURI);
-					console.log("URI encode took", Date.now() - start);
-				}
-				img.src = message.url;
-			
+			return buildContextMenu();
+		}, 
+		fetchURI: async() => {
+			return new Promise((resolve, reject) => {
+				fetch(message.url)
+					.then(response => response.blob())
+					.then(blob => {
+						let reader = new FileReader();
+						reader.onloadend = () => {
+							resolve(reader.result);
+						};
+						reader.onerror = reject;
+						reader.readAsDataURL(blob);
+					})
+					.catch(reject);
 			});
-			break;
-			
-		case "getUserOptions":
-			return userOptions;
-			break;
-			
-		case "getDefaultUserOptions":
-			return defaultUserOptions;
-			break;
-
-		case "getSearchEngineById":
-			if ( !message.id) return;
-
-			return {"searchEngine": userOptions.searchEngines.find(se => se.id === message.id)};
-			break;
-			
-		case "dispatchEvent":
-			return browser.tabs.executeScript(sender.tab.id, {
-				code: `document.dispatchEvent(new CustomEvent("${message.e}"));`,
+		}, 
+		getUserOptions: async() => userOptions,
+		getDefaultUserOptions: async() => defaultUserOptions, 
+		dispatchEvent: async() => {
+			return _executeScript({
+				func: (evt) => document.dispatchEvent(new CustomEvent(evt)),
+				args: [message.e],
+				tabId: sender.tab.id,
+				allFrames:true
+			});
+		}, 
+		openQuickMenu: async() => sendMessageToTopFrame(), 
+		closeQuickMenuRequest: async() => sendMessageToAllFrames(), 
+		quickMenuIframeLoaded: async() => sendMessageToTopFrame(), 
+		updateQuickMenuObject: async() => sendMessageToAllFrames(), 
+		lockQuickMenu: async() => sendMessageToTopFrame(), 
+		unlockQuickMenu: async() => sendMessageToTopFrame(), 
+		deselectAllText: async() => sendMessageToAllFrames(), 
+		toggleLockQuickMenu: async() => {
+			return _executeScript({
+				tabId: sender.tab.id,
+				func: () => {
+					if ( quickMenuObject && quickMenuObject.locked ) unlockQuickMenu(); else lockQuickMenu();
+				},
+				tabId: sender.tab.id,
 				allFrames: true
-			});
-			break;
-
-		case "openQuickMenu":
-			return sendMessageToTopFrame();
-			break;
-			
-		case "closeQuickMenuRequest":
-			return sendMessageToAllFrames();
-			break;
-		
-		case "quickMenuIframeLoaded":
-			return sendMessageToTopFrame();
-			break;
-		
-		case "updateQuickMenuObject":
-			return sendMessageToAllFrames();
-			break;
-			
-		case "lockQuickMenu":
-			return sendMessageToTopFrame();
-			break;
-			
-		case "unlockQuickMenu":
-			return sendMessageToTopFrame();
-			break;
-
-		case "deselectAllText":
-			return sendMessageToAllFrames();
-			break;
-
-		case "toggleLockQuickMenu":
-			onFound = () => {}
-			onError = () => {}
-
-			return browser.tabs.executeScript(sender.tab.id, {
-				code: 'if ( quickMenuObject && quickMenuObject.locked ) unlockQuickMenu(); else lockQuickMenu();',
-				allFrames:false
-			}).then(onFound, onError);
-			break;
-			
-		case "rebuildQuickMenu":
-			return sendMessageToTopFrame();
-			break;
-			
-		case "closeWindowRequest":
-			return browser.windows.remove(sender.tab.windowId);
-			break;
-		
-		case "closeCustomSearch":
-			return sendMessageToTopFrame();
-			break;
-			
-		case "openFindBar":
+			})
+		}, 
+		rebuildQuickMenu: async() =>sendMessageToTopFrame(), 
+		closeWindowRequest: async() => browser.windows.remove(sender.tab.windowId), 
+		closeCustomSearch: async() => sendMessageToTopFrame(), 
+		openFindBar: async() => {
 			if ( userOptions.highLight.findBar.openInAllTabs ) {
 				let _message = Object.assign({}, message);
 				
@@ -285,15 +342,20 @@ async function notify(message, sender, sendResponse) {
 					_message.searchTerms = "";
 				
 				let tabs = await getAllOpenTabs();
-				return Promise.all(tabs.map( tab => {
+
+				return Promise.all(tabs.map( async tab => {
+					await waitOnInjection(tab.id);
+					await highlightInjectScripts(tab);
 					return browser.tabs.sendMessage(tab.id, ( tab.id !== sender.tab.id ) ? _message : message, {frameId: 0});
 				}));
 				
-			} else
+			} else {
+				await waitOnInjection(sender.tab.id);
+				await highlightInjectScripts(sender.tab);
 				return sendMessageToTopFrame();
-			break;
-			
-		case "closeFindBar":
+			}
+		}, 
+		closeFindBar: async() => {
 			if ( userOptions.highLight.findBar.openInAllTabs ) {
 				
 				let tabs = await getAllOpenTabs();
@@ -303,143 +365,118 @@ async function notify(message, sender, sendResponse) {
 				
 			} else
 				return sendMessageToTopFrame();
-			break;
-			
-		case "updateFindBar":
-			return sendMessageToTopFrame();
-			break;
-			
-		case "findBarNext":
-			return sendMessageToTopFrame();
-			break;
-			
-		case "findBarPrevious":
-			return sendMessageToTopFrame();
-			break;
-		
-		case "getFindBarOpenStatus":
-			onFound = result => result
-			onError = () => {}
-			return browser.tabs.executeScript(sender.tab.id, {
-				code: "getFindBar() ? true : false;"
-			}).then(onFound, onError);
-			break;
+		}, 
+		showFindBar: async() => { 
+			return _executeScript({
+				tabId: sender.tab.id,
+				func: () => showFindBar()
+			});
+		}, 
+		updateFindBar: async() => sendMessageToTopFrame(), 
+		toggleFindBar: async() => {
+			let isOpen = await notify({action: "getFindBarOpenStatus"});
 
-		case "mark":
+			//let searchTerms = ( typeof getSelectedText === 'function' ) ? getSelectedText(e.target) : "";
+			let s = await _executeScript({
+				func: () => ( typeof getSelectedText === 'function' ) ? getSelectedText(document.activeElement) : "",
+				tabId: sender.tab.id
+			});
+
+			if (!isOpen || ( isOpen && s) )
+				notify({action: "openFindBar", searchTerms: s});
+			else
+				notify({action: "closeFindBar"});
+			return;
+		}, 
+		findBarNext: async() => sendMessageToTopFrame(), 
+		findBarPrevious: async() => sendMessageToTopFrame(), 
+		getFindBarOpenStatus: async() => {
+			return _executeScript({
+				func: () => (typeof getFindBar !== 'undefined' && getFindBar()) ? true : false,
+				tabId: sender.tab.id
+			});
+		}, 
+		mark: async() => {
+			// clear highlighted tabs on new markings
+			if ( userOptions.highLight.findBar.highlightAllTabs )
+				tabHighlighter.clear();
+
+			const injectAllFrames = async tab => {
+				let frames = await browser.webNavigation.getAllFrames({tabId: tab.id});
+
+				for ( let frame of frames ) {
+					if ( frame.frameId == 0 ) continue;
+					await injectContentScripts(tab, frame.frameId);
+				}
+			}
+
+			await injectAllFrames(sender.tab);
+			await highlightInjectScripts(sender.tab);
+
 			if ( message.findBarSearch && userOptions.highLight.findBar.searchInAllTabs ) {
 				let tabs = await getAllOpenTabs();
+
+				for ( let tab of tabs )	{
+					// skip the current tab
+					if (tab.id === sender.tab.id) continue;
+
+					await injectAllFrames(tab);
+					await highlightInjectScripts(tab);
+				}
+
 				return Promise.all(tabs.map( tab => browser.tabs.sendMessage(tab.id, message)));
 			} else {
 				return sendMessageToAllFrames();
 			}
-
-			break;
-			
-		case "unmark":
+		}, 
+		unmark: async() => {
+			if ( userOptions.highLight.findBar.highlightAllTabs )
+				tabHighlighter.clear();
 			return sendMessageToAllFrames();
-			break;
-		
-		case "findBarUpdateOptions":
+		}, 
+		findBarUpdateOptions: async() => sendMessageToTopFrame(), 
+		markDone: async() => {
+			if ( message.count && userOptions.highLight.findBar.highlightAllTabs )
+				tabHighlighter.add(sender.tab.index);
 			return sendMessageToTopFrame();
-			break;
-
-		case "markDone":
+		}, 
+		toggleNavBar: async() => sendMessageToTopFrame(), 
+		closeSideBar: async() => sendMessageToTopFrame(), 
+		openSideBar: async() => {
+			await executeScripts(sender.tab.id, {files: ["/dock.js", "resizeWidget.js", "/inject_sidebar.js"]}, true);
 			return sendMessageToTopFrame();
-			break;
-			
-		case "toggleNavBar":
-			return sendMessageToTopFrame();
-			break;
-			
-		case "closeSideBar":
-			return sendMessageToTopFrame();
-			break;
-		
-		case "openSideBar":
-		case "sideBarHotkey":
-			return sendMessageToTopFrame();
-			break;
-			
-		case "getOpenSearchLinks":
-
-			onFound = results => results.shift();
-			onError = results => null;
-		
-			return await browser.tabs.executeScript( sender.tab.id, {
-				code: `
-					(() => {
+		}, 
+		makeOpeningTab: async() => sendMessageToTopFrame(), 
+		getOpenSearchLinks: async() => {
+			return _executeScript({
+				func: () => {
 						let oses = document.querySelectorAll('link[type="application/opensearchdescription+xml"]');
-						if ( oses ) return [...oses].map( ose => {return {title: ose.title || document.title, href: ose.href }})
-					})()`,
+						if ( oses ) return [...oses].map( ose => {return {title: ose.title || document.title, href: ose.href }});
+					},
+				tabId: sender.tab.id,
 				frameId: message.frame ? sender.frameId : 0
-			}).then(onFound, onError);
+			});
+		}, 
+		updateSearchTerms: async() => {
 
-			break;
+			debug(self.searchTermsObject);
 
-		case "updateSearchTerms":
-
-			window.searchTerms = message.searchTerms;
+			self.searchTerms = message.searchTerms;
+			self.searchTermsObject = message.searchTermsObject;
 			
 			if ( userOptions.autoCopy && message.searchTerms && ( userOptions.autoCopyOnInputs || !message.input))
-				notify({action: "copyRaw", autoCopy:true});
+				notify({action: "copy", autoCopy:true});
 			//	notify({action: "copy", msg: message.searchTerms});
 			
 			return browser.tabs.sendMessage(sender.tab.id, message, {frameId: 0});
-			break;
-			
-		case "updateContextMenu":
-		
-			var searchTerms = message.searchTerms;
-			currentContextMenuContexts = message.currentContexts;
-
-			if ( window.contextMenuSearchTerms === searchTerms ) {
-				console.log('same search terms');
-				return;
-			}
-			
-			window.contextMenuSearchTerms = searchTerms;
-
-			if ( userOptions.contextMenuUseContextualLayout ) {
-				updateMatchRegexFolders(searchTerms);
-
-				try {
-					for ( let i in contexts )
-						await browser.contextMenus.update(contexts[i], {visible: true });
-
-					let ccs = message.currentContexts
-
-				 	if ( !ccs.includes("page") )
-						browser.contextMenus.update("page", {visible: false });
-					if ( !ccs.includes("frame") )
-						browser.contextMenus.update("frame", {visible: false });
-
-				} catch ( error ) {
-					console.error(error);
-				}
-
-			} else {
-				// legacy menus
-				let title = contextMenuTitle(searchTerms);
-
-				try {
-					browser.contextMenus.update(ROOT_MENU, {visible: true, title: title}).then(() => {
-						updateMatchRegexFolder(searchTerms);
-					});
-
-				} catch (err) {
-					console.log(err);
-				}
-			} 
-
-			break;
-			
-		case "getFirefoxSearchEngineByName":
+		}, 
+		updateContextMenu: async() => updateContextMenu(message), 
+		getFirefoxSearchEngineByName: async() => {
 			if ( !browser.search || !browser.search.get ) return [];
 			let engines = await browser.search.get();
-			return engines.find(e => e.name === message.name);
-			break;
-			
-		case "addSearchEngine":
+			return engines.find(e => e.name === message.name);			
+		}, 
+		addSearchEngine: async() => {
 			let url = message.url;
 
 			if ( browser.runtime.getBrowserInfo && browser.search && browser.search.get ) {
@@ -457,22 +494,24 @@ async function notify(message, sender, sendResponse) {
 				let engines = await browser.search.get();
 				
 				if ( engines.find(e => e.name === title) ) {
-					await browser.tabs.executeScript(sender.tab.id, {
-						code: `alert(browser.i18n.getMessage("FFEngineExists", "${title}"));`
+
+					return await _executeScript({
+						func: (title) => alert(browser.i18n.getMessage("FFEngineExists", title)),
+						args: [title],
+						tabId: sender.tab.id
 					});
-					return;
 				}
 
-				await browser.tabs.executeScript(sender.tab.id, {
-					file: "/addSearchProvider.js"
+				await _executeScript({
+					file: "/addSearchProvider.js",
+					tabId: sender.tab.id
 				});
 				
-				// check for existing opensearch engine of the same name					
-				let exists = await browser.tabs.executeScript(sender.tab.id, {
-					code: `getSearchProviderUrlByTitle("${title}")`
+				const exists = await _executeScript({
+					func: (title) => getSearchProviderUrlByTitle(title),
+					args: [title],
+					tabId: sender.tab.id
 				});
-
-				exists = exists.shift();
 
 				if ( exists ) {
 					console.log('OpenSearch engine with name ' + title + ' already exists on page');
@@ -492,17 +531,20 @@ async function notify(message, sender, sendResponse) {
 							url: browser.runtime.getURL('addSearchProvider.html')
 						});
 
-						await browser.tabs.executeScript(tab.id, {
-							code: `
+						await _executeScript({
+							func: (favicon) => {
 								var userOptions = {};
 
 								browser.runtime.sendMessage({action: "getUserOptions"}).then( uo => {
 									userOptions = uo;
 								});
 								
-								setFavIconUrl("${favicon}");`
+								setFavIconUrl(favicon);
+							},
+							args: [favicon],
+							tabId: tab.id
 						});
-						
+
 						// some delay needed
 						await new Promise(r => setTimeout(r, 500));
 
@@ -510,25 +552,23 @@ async function notify(message, sender, sendResponse) {
 						return;
 					}
 				}
-				
-				await browser.tabs.executeScript(sender.tab.id, {
-					code: `addSearchProvider("${url}");`
+
+				await _executeScript({
+					func: (url) => addSearchProvider(url),
+					args: [url],
+					tabId: sender.tab.id
 				});
-					
 			}
 			
-			window.external.AddSearchProvider(url);
-			break;
-		
-		case "addContextSearchEngine":
-		
+			self.external.AddSearchProvider(url);
+			return;
+		}, 
+		addContextSearchEngine: async() => {
 			let se = message.searchEngine;
 			
 			console.log('addContextSearchEngine', se)
 			
-			let index = userOptions.searchEngines.findIndex( se2 => se.title === se2.title );
-			
-			if (index !== -1) {
+			if (nameExists(se.title)) {
 				sendResponse({errorMessage: 'Name must be unique. Search engine already exists'});
 				return;
 			}
@@ -537,50 +577,34 @@ async function notify(message, sender, sendResponse) {
 
 			let parentNode = message.folderId ? findNode(userOptions.nodeTree, n => n.id === message.folderId) : userOptions.nodeTree;
 						
-			userOptions.searchEngines.push(se);
-
 			let node = {
 				type: "searchEngine",
 				title: se.title,
 				id: se.id,
-				hidden: false
+				hidden: false,
+				contexts:32
 			}
-			parentNode.children.push(node);
+			parentNode.children.push(Object.assign(node, se));
 
-			notify({action: "saveOptions", userOptions:userOptions});
-			return node;
-			
-			break;
-			
-		case "removeContextSearchEngine":
-
+			notify({action: "saveUserOptions", userOptions:userOptions});
+			return node;			
+		}, 
+		removeContextSearchEngine: async() => {
 			if ( !message.id ) return;
 
-			index = userOptions.searchEngines.findIndex( se => se.id === message.id );
-			
-			if (index === -1) {
-				console.log('index not found');
-				return;
-			}
-			
-			userOptions.searchEngines.splice(index, 1);
+			removeNodesById(userOptions.nodeTree, message.id);
 	
-			notify({action: "saveOptions", userOptions:userOptions});
-			
-			break;
-			
-		case "testSearchEngine":
-			
-			openSearch({
+			return notify({action: "saveUserOptions", userOptions:userOptions});
+		}, 
+		testSearchEngine: async() => {
+			return openSearch({
 				searchTerms: message.searchTerms,
 				tab: sender.tab,
 				temporarySearchEngine: message.tempSearchEngine,
-				openMethod: "openBackgroundTab"
+				openMethod: message.openMethod || "openBackgroundTab"
 			});
-
-			break;
-			
-		case "enableAddCustomSearchMenu":
+		}, 
+		enableAddCustomSearchMenu: async() => {
 
 			if (!userOptions.contextMenuShowAddCustomSearch) return;
 
@@ -593,10 +617,9 @@ async function notify(message, sender, sendResponse) {
 				console.log(err);
 			}
 
-			break;
-		
-		case "disableAddCustomSearchMenu":
-			
+			return;
+		}, 
+		disableAddCustomSearchMenu: async() => {
 			try {
 				browser.contextMenus.update("add_engine", { visible: false }).then(() => {
 					if (browser.runtime.lastError)
@@ -605,36 +628,22 @@ async function notify(message, sender, sendResponse) {
 			} catch (err) {
 				console.log(err);
 			}
-			break;
-
-		case "log":
-			console.log(message.msg);
-			break;
-			
-		case "focusSearchBar":
-			browser.tabs.sendMessage(sender.tab.id, message);
-			break;
-			
-		case "setLastSearch":
-			sessionStorage.setItem("lastSearch", message.lastSearch);
-			break;
-			
-		case "getLastSearch":
-			return {lastSearch: sessionStorage.getItem("lastSearch")};
-			break;
-			
-		case "getCurrentTheme":
-			browser.theme.getCurrent().then( theme => {
+			return;
+		}, 
+		log: async() => console.log(message, sender), 
+		focusSearchBar: async() => browser.tabs.sendMessage(sender.tab.id, message), 
+		setLastSearch: async() => browser.storage.session.set({"lastSearch": message.lastSearch}), 
+		getLastSearch: async() => await browser.storage.session.get("lastSearch"), 
+		getCurrentTheme: async() => {
+			return browser.theme.getCurrent().then( theme => {
 				console.log(theme);
-			});
-			break;
+			});			
+		}, 
+		executeTestSearch: async() => {
+			let searchTerms = encodeURIComponent(message.searchTerms);
+			let searchRegex = new RegExp(searchTerms + "|" + searchTerms.replace(/%20/g,"\\+") + "|" + searchTerms.replace(/%20/g,"_"), 'g');
 			
-		case "executeTestSearch":
-
-			var searchTerms = encodeURIComponent(message.searchTerms);
-			var searchRegex = new RegExp(searchTerms + "|" + searchTerms.replace(/%20/g,"\\+") + "|" + searchTerms.replace(/%20/g,"_"), 'g');
-			
-			var timeout = Date.now();
+			let timeout = Date.now();
 
 			let urlCheckInterval = setInterval( () => {
 				browser.tabs.get(sender.tab.id).then( tabInfo => {
@@ -666,78 +675,51 @@ async function notify(message, sender, sendResponse) {
 			}, 1000);
 			
 			return true;
-			
-			break;
-			
-		case "copy":
-			try {
-				await navigator.clipboard.writeText(message.msg);
-				
-				return true;
-			} catch (error) {
-				console.log(error);
-				return false;
-			}
-
-			break;
-
-		case "copyRaw":
-
-			return browser.tabs.sendMessage(sender.tab.id, message, {frameId: sender.tab.frameId});
-			// return browser.tabs.executeScript(sender.tab.id, {
-			// 	code: "copyRaw()"
-			// });
-			break;
-			
-		case "hasBrowserSearch":
+		}, 
+		copy: async() => {
+			await CopyPaste.copy((message.msg || self.searchTerms), message.autoCopy)
+				.catch(error => {
+					debug(error);
+					return browser.tabs.sendMessage(sender.tab.id, message, {frameId: 0});
+				}).catch(error => {
+					console.log(error);
+					return false;
+				});
+		}, 
+		hasBrowserSearch: async() => {
 			return typeof browser.search !== 'undefined' && typeof browser.search.get !== 'undefined';
-			break;
-			
-		case "checkForOneClickEngines":	
-			return checkForOneClickEngines();
-			break;
-			
-		case "getCurrentTabInfo": 
-			return Promise.resolve(sender.tab);
-			break;
-		
-		case "removeTabHighlighting":
-		
+		}, 
+		checkForOneClickEngines: async() => checkForOneClickEngines(), 
+		getCurrentTabInfo: async() => Promise.resolve(sender.tab), 
+		removeTabHighlighting: async() => {
 			let tabId = message.tabId || sender.tab.id;
-			highlightTabs.findIndex( (hl, i) => {
+			return highlightTabs.findIndex( (hl, i) => {
 				if (hl.tabId === tabId) {
 					highlightTabs.splice(i, 1);
 					console.log('removing tabId ' + tabId + ' from array');
 					return true;
 				}
-			});
+			});			
+		}, 
+		dataToSearchEngine: async() => dataToSearchEngine(message.formdata), 
+		showNotification: async() => sendMessageToTopFrame(), 
+		getTabQuickMenuObject: async() => {
+			return Promise.race([
+				new Promise(async r => {
+					try {
+						if ( !isAllowedURL(sender.tab.url) ) return r(null);
+						if ( await isTabScriptable(sender.tab.id) === false ) return r(null);
 
-			break;
-			
-		case "dataToSearchEngine":
-			return dataToSearchEngine(message.formdata);
-			break;
-			
-		case "openSearchUrlToSearchEngine":
-			return readOpenSearchUrl(message.url).then( xml => {
-				if ( !xml ) return false;
-				
-				return openSearchXMLToSearchEngine(xml);
-			});
-			break;
-		
-		case "showNotification":
-			return sendMessageToTopFrame();
-			break;
-			
-		case "getTabQuickMenuObject":
+						const qmo = await browser.tabs.sendMessage(sender.tab.id, {action: "getQuickMenuObject"});
 
-			return (await browser.tabs.executeScript(sender.tab.id, {
-				code: `quickMenuObject;`
-			})).shift();
-			break;
-		
-		case "addToHistory":
+						// console.log(sender.tab);
+						// console.log(qmo);
+						r(qmo);
+					} catch (error) { r(null); }}),
+				new Promise(r => setTimeout(r, 250))
+			]);
+		}, 
+		addToHistory: async() => {
 
 			if ( sender.tab.incognito && userOptions.incognitoTabsForgetHistory ) return console.log('incognito - do not add to history')
 	
@@ -751,250 +733,208 @@ async function notify(message, sender, sendResponse) {
 			// return if history is disabled
 			if ( ! userOptions.searchBarEnableHistory ) return;
 
-			// remove first entry if over limit
-			if (userOptions.searchBarHistory.length >= userOptions.searchBarHistoryLength)
-				userOptions.searchBarHistory.shift();
-
-			(() => { // ignore duplicates
+			{ // ignore duplicates
 				let index = userOptions.searchBarHistory.indexOf(terms);
 				if ( index !== -1 )
 					userOptions.searchBarHistory.splice(index, 1);
-			})();
+			}
 			
 			// add new term
 			userOptions.searchBarHistory.push(terms);
+
+			// slice the array
+			userOptions.searchBarHistory = userOptions.searchBarHistory.slice(-userOptions.searchBarHistoryLength);
 
 			// update prefs
 			notify({action: "saveUserOptions", "userOptions": userOptions, source: "addToHistory" });
 			
 			console.info('adding to history', terms);
-			return Promise.resolve(userOptions);
-			break;
-			
-		case "setLastOpenedFolder":
-			window.lastOpenedFolder = message.folderId;
+			return Promise.resolve(userOptions);			
+		}, 
+		setLastOpenedFolder: async() => {
+			self.lastOpenedFolder = message.folderId;
 			return true;
-			break;
-			
-		case "getLastOpenedFolder":
-			return window.lastOpenedFolder || null;
-			break;
-
-		case "executeScript": 
-			return browser.tabs.executeScript(sender.tab.id, {
-				code: message.code,
-				frameId: 0
+		}, 
+		getLastOpenedFolder: async() => self.lastOpenedFolder || null, 
+		executeScript: async() => { //UserScript
+			return _executeScript({
+				func: () => message.code,
+				tabId: sender.tab.id
 			});
-			break;
+		}, 
+		injectContentScripts: async() => {
+			while ( isLoadingUserOptions )
+				await new Promise(r => setTimeout(r, 50));
 
-		case "injectContentScripts":
-
+			debug("message, sender", message, sender);
 			if ( isAllowedURL(sender.tab.url)) {
 				injectContentScripts(sender.tab, sender.frameId);
 			} else {
 				console.log("blacklisted", sender.tab.url);
 			}
-			break;
-			
-		case "injectComplete":
-
-			if ( userOptions.quickMenu ) {
-				await browser.tabs.executeScript(sender.tab.id, {
-					file: "/inject_quickmenu.js",
-					frameId: sender.frameId
-				});
-				
-				console.log("injected quickmenu");
-			}
-			
-			if ( userOptions.pageTiles.enabled ) {
-				await browser.tabs.executeScript(sender.tab.id, {
-					file: "/inject_pagetiles.js",
-					frameId: sender.frameId
-				});
-				
-				console.log("injected pagetiles");
-			}
-
-			if ( /\/\/mycroftproject.com/.test(sender.tab.url) && userOptions.modify_mycroftproject ) {
-				await browser.tabs.executeScript(sender.tab.id, {
-					file: "/inject_mycroftproject.js",
-					frameId: sender.frameId
-				});
-				
-				console.log("injected mycroftproject");
-			}
-			
-			break;
-			
-		case "getFirefoxSearchEngines":
-			if ( browser.search && browser.search.get ) return browser.search.get();
-			break;
-			
-		case "setLastUsed":
-			lastSearchHandler(message.id, message.method || null);
-			break;
-			
-		case "getSelectedText":
-			onFound = () => {}
-			onError = () => {}
-
-			return browser.tabs.executeScript(sender.tab.id, {
-				code: "getSelectedText(document.activeElement);"
-			}).then(onFound, onError);	
-			break;
-
-		case "addUserStyles":
-			if ( !userOptions.userStylesEnabled ) return false;
-
-			console.log('adding user styles');
-
-			let style = message.global ? userOptions.userStylesGlobal : userOptions.userStyles;
-
-			if ( !style.trim() ) return false;
-
-			// console.log(message.global, style);
-
-			return browser.tabs.insertCSS( sender.tab.id, {
-				code: style,
-				frameId: message.global ? 0 : sender.frameId,
-				cssOrigin: "user"
-			});
-			
-			break;
-
-		case "editQuickMenu":
-			sendMessageToTopFrame();
-			break;
-
-		case "addStyles":
-			return browser.tabs.insertCSS( sender.tab.id, {
-				file: message.file,
-				frameId: sender.frameId,
-				cssOrigin: "user"
-			});
-			break;
-
-		case "closePageTiles":
-			return sendMessageToTopFrame();
-			break;
-
-		case "openBrowserAction":
-			console.log('openBrowserAction')
-			browser.browserAction.openPopup();
 			return;
+		}, 
+		injectComplete: async() => {
+			if ( userOptions.quickMenu ) {
+				await executeScripts(sender.tab.id, {files: ["/dock.js", "/resizeWidget.js","/dragshake.js"], frameId: 0}, true);
+				await executeScripts(sender.tab.id, {files: ["/inject_quickmenu.js"], frameId: sender.frameId}, true);
+			}
 
-		case "openPageTiles":
-			// await browser.tabs.executeScript(sender.tab.id, {
-			// 	file: "/inject_pagetiles.js"
-			// }).catch(e => {});
-
-			return sendMessageToTopFrame();
-			break;
-
-		case "minifySideBar":
-			console.log('bg');
-			return sendMessageToTopFrame();
-			break;
-
-		case "getZoom":
-			return browser.tabs.getZoom(sender.tab.id);
-			break;
-
-		case "sideBarOpenedOnSearchResults":
-
-			onFound = results => results;
-			onError = results => null;
+			if ( userOptions.pageTiles.enabled ) {
+				await executeScripts(sender.tab.id, {files: ["/inject_pagetiles.js"], frameId: sender.frameId}, true);
+				await executeScripts(sender.tab.id, {files: ["/dragshake.js"], frameId: 0}, true);
+			}
 			
-			return await browser.tabs.executeScript(sender.tab.id, {
-				code: `(() => {
-					let result = window.openedOnSearchResults;
-					delete window.openedOnSearchResults;
-					return result;
-				})();`
-			}).then( onFound, onError);
-
-			break;
-
-		case "openCustomSearch":
-			sendMessageToTopFrame();
-			break;
-
-		case "getRawSelectedText":
-			onFound = results => results[0];
-			onError = results => null;
+			if ( /\/\/mycroftproject.com/.test(sender.tab.url) && userOptions.modify_mycroftproject ) 
+				await executeScripts(sender.tab.id, {files: ["/searchEngineUtils.js", "/inject_mycroftproject.js"], frameId: sender.frameId});
 			
-			return await browser.tabs.executeScript(sender.tab.id, {
-				code: `getRawSelectedText(document.activeElement)`
-			}).then( onFound, onError);
-			break;
-
-		case "updateUserOptionsObject":
-			return updateUserOptionsObject(message.userOptions);
-			break;
-
-		case "updateUserOptionsVersion":
-			return updateUserOptionsVersion(message.userOptions);
-			break;
-
-		case "requestPermission":
-			return browser.permissions.request({permissions: [message.permission]});
-			break;
-
-		case "hasPermission":
-			return browser.permissions.contains({permissions: [message.permission]});
-			break;
-
-		case "openTab":
-			return openWithMethod(message);
-			break;
-
-		case "closeTab":
-			return browser.tabs.remove(message.tabId || sender.tab.id )
-			break;
-
-		case "getIconsFromIconFinder":
+			return;
+		}, 
+		getFirefoxSearchEngines: async() => {
+			if ( browser.search && browser.search.get ) return browser.search.get();
+			return;
+		}, 
+		setLastUsed: async() => lastSearchHandler(message.id, message.method || null), 
+		getSelectedText: async() => {
+			return _executeScript({
+				func: () => ( typeof getSelectedText === 'function' ) ? getSelectedText(document.activeElement) : "",
+				tabId: sender.tab.id
+			});
+		}, 
+		editQuickMenu: async() => sendMessageToTopFrame(), 
+		closePageTiles: async() => sendMessageToTopFrame(), 
+		openBrowserAction: async() => {
+			console.log('openBrowserAction');
+			if ( browser.action ) // v3
+				browser.action.openPopup();
+			else if ( browser.browser_action ) // v2
+				browser.browser_action.openPopup();
+			return;
+		}, 
+		openPageTiles: async() => sendMessageToTopFrame(), 
+		minifySideBar: async() => sendMessageToTopFrame(), 
+		getZoom: async() => browser.tabs.getZoom(sender.tab.id), 
+		sideBarOpenedOnSearchResults: async() => {
+			return await _executeScript({
+				func: () => {
+					(() => {
+						let result = window.openedOnSearchResults;
+						delete window.openedOnSearchResults;
+						return result;
+					})();
+				},
+				tabId: sender.tab.id
+			})
+		}, 
+		openCustomSearch: async() => sendMessageToTopFrame(), 
+		getRawSelectedText: async() => {
+			return await _executeScript({
+				func: () => getRawSelectedText(document.activeElement),
+				tabId: sender.tab.id
+			});
+		}, 
+		updateUserOptionsObject: async() => updateUserOptionsObject(message.userOptions), 
+		updateUserOptionsVersion: async() => updateUserOptionsVersion(message.userOptions), 
+		requestPermission: async() => browser.permissions.request({permissions: [message.permission]}), 
+		hasPermission: async() => hasPermission(message.permission), 
+		openTab: async() => openWithMethod(message), 
+		closeTab: async() => browser.tabs.remove(message.tabId || sender.tab.id ), 
+		getIconsFromIconFinder: async() => {
 			return browser.tabs.create({
-				url: "https://www.iconfinder.com/search?q=" + message.searchTerms,
+				url: "https://www.iconfinder.com/search?q=" + message.searchTerms.toLowerCase(),
 				active:false
 			}).then(async tab => {
 				await new Promise(r => setTimeout(r, 1000));
-				urls = await browser.tabs.executeScript(tab.id, {
-					code: `[...document.querySelectorAll(".icon-grid IMG")].map(img => img.src);`
+
+				let urls = await _executeScript({
+					func: () => [...document.querySelectorAll(".icon-grid IMG")].map(img => img.src),
+					tabId: tab.id
 				});
+
 				browser.tabs.remove(tab.id);
-				return urls.shift();
+				return urls;
 			});
-			break;
+		}, 
+		findIcons: async() => findIcons(message.args), 
+		cancelQuickMenuRequest: async() => sendMessageToTopFrame(), 
+		download: async() => {
+			if ( !await hasPermission("downloads") ) {
+				let optionsTab = await notify({action: "openOptions", hashurl:"?permission=downloads#requestPermissions"});
+				return;
+			}
 
-		case "cancelQuickMenuRequest":
-     	case "closeQuickMenuRequest":
-     		sendMessageToTopFrame();
-     		break;
+			return browser.downloads.download({url: message.url, saveAs: true});
+		}, 
+		getBookmarksAsNodeTree: async() => {
+			return await CSBookmarks.treeToFolders(message.id || "root________");
+		}, 
+		getTabTerms: async() => self.tabTerms.find(t => t.tabId === sender.tab.id), 
+		isSidebar: async() => sender.hasOwnProperty("frameId"), 
+		disablePageClicks: async() => {
+			if ( !userOptions.toolBarMenuDisablePageClicks ) return;
+			if ( !isAllowedURL(sender.tab.url) ) return;
+			if ( await isTabScriptable(sender.tab.id) === false ) return;
 
-     	case "download":
-     		if ( !await browser.permissions.contains({permissions: ["downloads"]}) ) {
-     			let optionsTab = await notify({action: "openOptions", hashurl:"?permission=downloads#requestPermissions"});
-     			return;
-     		}
+			return _insertCSS({
+				tabId: sender.tab.id, 
+				css: "HTML{pointer-events:none;}",
+				allFrames: true
+			}).catch( error => debug(error) );;
+		}, 
+		enablePageClicks: async() => {
+			if ( !userOptions.toolBarMenuDisablePageClicks ) return;
 
-     		return browser.downloads.download({url: message.url, saveAs: true});
-     		break;
+			async function logTabs(tabs) {
+			  for (const tab of tabs) {
+			  	if ( !isAllowedURL(tab.url) ) continue;
+				if ( await isTabScriptable(tab.id) === false ) continue;
+				
+				_removeCSS({
+					tabId: tab.id, 
+					css: "HTML{pointer-events:none;}",
+					allFrames: true
+				}).catch( error => debug(error) );
+			  }
+			}
+			return browser.tabs.query({}).then(logTabs);
 
-     	case "getBookmarksAsNodeTree":
-     		return await CSBookmarks.treeToFolders(message.id || "root________");
-     		break;
+		// bypasses Firefox resistFingerprinting
+		}, 
+		getDevicePixelRatio: async() => self.devicePixelRatio, 
+		setSessionClipboard: async() => {
+			console.log('set', message.clipboardObject);
+			return browser.storage.session.set({"clipboard": message.clipboardObject});
 
-     	case "getTabTerms":
-     		return window.tabTerms.find(t => t.tabId === sender.tab.id);
-     		break;
+		}, 
+		getSessionClipboard: async() => {
+			return browser.storage.session.get("clipboard")
+				.then(r => r.clipboard?.message || "");
+		},
+		setThemeStyles: async() => sendMessageToTopFrame(),
+		getDarkMode: async() => {
+			let isDarkMode = await _executeScript({
+				func: () => isDarkMode(),
+				tabId: sender.tab.id
+			});
+
+			debug('isDarkmode', isDarkMode);
+			return isDarkMode;
+		}
 	}
+
+	// set up aliases
+	messageHandlers["quickMenuSearch"] = messageHandlers["search"];
+	messageHandlers["sideBarHotkey"] = messageHandlers["openSideBar"];
+
+	if ( messageHandlers.hasOwnProperty(message.action) )
+		return messageHandlers[message.action]();
+
 }
 
 function checkUserOptionsValueTypes(repair) {
 	const traverse  = (obj, obj2) => {
-	    Object.keys(obj).forEach(key => {
-	      
+		Object.keys(obj).forEach(key => {
+
 			if ( typeof obj[key] !== typeof obj2[key]) {
 				console.error('mismatched object types', key, typeof obj[key], typeof obj2[key], obj[key], obj2[key]);
 
@@ -1004,10 +944,10 @@ function checkUserOptionsValueTypes(repair) {
 				}
 			}
 
-	    	if (typeof obj[key] === 'object' && obj[key] instanceof Object ) {
-	            traverse(obj[key], obj2[key])
-	        }
-	    })
+			if (typeof obj[key] === 'object' && obj[key] instanceof Object ) {
+				traverse(obj[key], obj2[key])
+			}
+		})
 	}
 
 	traverse(defaultUserOptions, userOptions);
@@ -1029,14 +969,14 @@ function updateUserOptionsObject(uo) {
 
 			// fix broken object arrays but skip searchEngines
 			if ( defaultobj[key] instanceof Array && defaultobj[key][0] && defaultobj[key][0] instanceof Object && key !== "searchEngines" ) {
-			 	
-			 	if ( userobj[key].includes( undefined ) ) {
-			 		console.error(key, "Found broken settings array in config. Restoring defaults")
-			 		userobj[key] = JSON.parse(JSON.stringify(defaultobj[key]));
-			 	}
+				
+				if ( userobj[key].includes( undefined ) ) {
+					console.error(key, "Found broken settings array in config. Restoring defaults")
+					userobj[key] = JSON.parse(JSON.stringify(defaultobj[key]));
+				}
 
-		 		for(let i=userobj[key].length-1;i>-1;i--) {
-				 	try {
+				for(let i=userobj[key].length-1;i>-1;i--) {
+					try {
 						String(userobj[key][i]);
 					} catch (e) {
 						console.error('Dead objects found. Replacing with defaults');
@@ -1089,40 +1029,59 @@ function openWithMethod(o) {
 	o.index = o.index || null;
 
 	function filterOptions(_o) {
-		if ( isAndroid) delete _o.openerTabId;
+		if ( platformInfo && platformInfo.os === "android") delete _o.openerTabId;
+
+		// no longer a part of firefox
+		//if (typeof browser.tabs.toggleReaderMode === 'undefined') 
+		delete _o.openInReaderMode;
 
 		return _o;
 	}
 	
 	switch (o.openMethod) {
 		case "openCurrentTab":
+			o.openerTabId = null; // Cannot set a tab's opener to itself
 			return openCurrentTab();
-			break;
+
 		case "openNewTab":
 			return openNewTab(false);
-			break;
+
+		case "openSplitTab":
+			return openSplitTab();
+
 		case "openNewWindow":
 			return openNewWindow(false);
-			break;
+
 		case "openNewIncognitoWindow":
 			return openNewWindow(true);
-			break;
+
 		case "openBackgroundTab":
 		case "openBackgroundTabKeepOpen":
 			return openNewTab(true);
-			break;
+
 		case "openSideBarAction":
 			return openSideBarAction(o.url);
-			break;
+
+		case "openPopup":
+			return openPopup();
 	}
 	
-	function openCurrentTab() {
+	async function openCurrentTab(tabId=null) {
+
+		// console.log(tabId);
+		// if ( !tabId) {
+		// 	const [t] = await browser.tabs.query({ active: true, lastFocusedWindow: true });
+		// 	console.log(t);
+		// 	tabId = t.id;
+		// }
 		
-		return browser.tabs.update(filterOptions({
+		return browser.tabs.update(tabId, filterOptions({
 			url: o.url,
-			openerTabId: o.openerTabId
+			openerTabId: tabId ? null : o.openerTabId,
+			openInReaderMode: o.openInReaderMode
 		}));
-	} 
+	}
+
 	function openNewWindow(incognito) {	// open in new window
 
 		return browser.windows.create({
@@ -1134,16 +1093,23 @@ function openWithMethod(o) {
 
 		if ( userOptions.forceOpenResultsTabsAdjacent ) {
 			try {
-				let actives = await browser.tabs.query({currentWindow: true, active: true});
-				o.index = actives[0].index + 1;
-			} catch (err) {}
+				let tabs = await browser.tabs.query({currentWindow: true});
+				let active = tabs.find(t => t.active === true );
+				let tabChildren = tabs.filter(t => t.openerTabId === active.id);
+				let indexes = tabChildren.map(t => t.index);
+				o.index = Math.max(...indexes, active.index) + 1;
+
+			} catch (err) {
+				console.log(err);
+			}
 		}
 
 		return browser.tabs.create(filterOptions({
 			url: o.url,
 			active: !inBackground,
 			openerTabId: o.openerTabId,
-			index: o.index
+			index: o.index,
+			openInReaderMode: o.openInReaderMode || false
 			//openerTabId: (info.folder ? null : openerTabId)
 		}));
 
@@ -1151,29 +1117,111 @@ function openWithMethod(o) {
 
 	async function openSideBarAction(url) {
 
-		if ( !browser.sidebarAction ) return;
+		// Mozilla
+		if ( browser.sidebarAction ) {
 		
-		await browser.sidebarAction.setPanel( {panel: null} ); // firefox appears to ignore subsequent calls to setPanel if old url = new url, even in cases of differing #hash
-		
-		await browser.sidebarAction.setPanel( {panel: url} );
+			await browser.sidebarAction.setPanel( {panel: null} ); // firefox appears to ignore subsequent calls to setPanel if old url = new url, even in cases of differing #hash
 			
-		if ( !await browser.sidebarAction.isOpen({}) )
-			notify({action: "showNotification", msg: browser.i18n.getMessage('NotificationOpenSidebar')}, {});
+			await browser.sidebarAction.setPanel( {panel: url} );
+				
+			if ( !await browser.sidebarAction.isOpen({}) )
+				notify({action: "showNotification", msg: i18n('NotificationOpenSidebar')}, {});
+		} else if ( browser.sidePanel ) {
+			await browser.sidePanel.setOptions({ path: "blank.html" });
+			await browser.sidePanel.setOptions({ path: url });
+		}
+
+		return {};
+	}
+
+	async function openPopup() {
+		const getDimension = (d,dname=null,tab=null) => {
+			if ( /\d+$/g.test(d) || /\d+px$/g.test(d) ) {
+				return parseInt(d);
+			}
+
+			if ( /d+%/g.test(d) ) {
+				
+			}
+		}
+
+		let tabs = await browser.tabs.query({currentWindow: true, active: true});
+		let tab = tabs[0];
+		let zoom = await browser.tabs.getZoom(tab.id);
+
+		// reuse the first tab in the current window
+		if ( userOptions.popupWindow.reuse && self.popupWindows.length ) {
+			let _tabs = await browser.tabs.query({windowId: self.popupWindows[0]});
+			return browser.tabs.update(_tabs[0].id, {url: o.url});
+		}
+
+		let qmo = await notify({action: "getTabQuickMenuObject"});
+
+		qmo = qmo || { screenCoords: {x: 0, y: 0}};
+		let w = await browser.windows.create({
+			url:o.url,
+			height:getDimension(userOptions.popupWindow.height),
+			width: getDimension(userOptions.popupWindow.width),
+			top: userOptions.popupWindow.rememberPosition ? 
+				getDimension(userOptions.popupWindow.top) :
+				parseInt(qmo.screenCoords.y * zoom),
+			left: userOptions.popupWindow.rememberPosition ? 
+				getDimension(userOptions.popupWindow.left) :
+				parseInt(qmo.screenCoords.x * zoom),
+			type: "panel"
+		});
+		
+		self.popupWindows.push(w.id);
+		return w;
+	}
+
+	async function openSplitTab() {
+		let [currentTab] = await browser.tabs.query({ active: true, currentWindow: true });
+
+		// tab already split. Use adjacent tab
+		if ( currentTab.splitViewId > -1 ) {
+			debug('has split view');
+			const tabs = await browser.tabs.query({splitViewId: currentTab.splitViewId});
+			const adjacentTab = tabs.find(t => t.id !== currentTab.id );
+
+			return await openCurrentTab(adjacentTab.id);
+		}
+
+		// users must manually create a split view tab
+		if ( typeof browser.tabs.createSplit !== 'function') {
+			_executeScript({
+				func: (msg) => alert(msg),
+				tabId: currentTab.id,
+				args: [i18n("OpenSplitViewAlert")]
+			});
+
+			return null;
+		}
+
+		let newTab = await openNewTab(false);
+		let splitTabId = await browser.tabs.createSplit([currentTab.id, newTab.id]);
+		return await browser.tabs.get({tabId: splitTabId});
 	}
 }
 
 function executeBookmarklet(info) {
-	
+
 	//let searchTerms = info.searchTerms || window.searchTerms || escapeDoubleQuotes(info.selectionText);
-	let searchTerms = escapeDoubleQuotes(info.searchTerms || info.selectionText || window.searchTerms);
+	let searchTerms = info.searchTerms || info.selectionText || self.searchTerms;
+
+	self.searchTerms = searchTerms;
 
 	// run as script
 	if ( info.node.searchCode ) {
+
+		const code = scriptToInjectableCode({code: info.node.searchCode, searchTerms: searchTerms});
+
 		return browser.tabs.query({currentWindow: true, active: true}).then( async tabs => {
-			browser.tabs.executeScript(tabs[0].id, {
-				code: `CS_searchTerms = searchTerms = "${searchTerms}";
-					${info.node.searchCode}`		
-			})
+			return executeUserScript({
+				tabId: tabs[0].id, 
+				code: code, 
+				nodeId: info.node.id
+			});
 		});
 	}
 
@@ -1199,10 +1247,12 @@ function executeBookmarklet(info) {
 		
 		browser.tabs.query({currentWindow: true, active: true}).then( async tabs => {
 			let code = decodeURI(bookmark.url);
-			
-			browser.tabs.executeScript(tabs[0].id, {
-				code: `CS_searchTerms = searchTerms = "${searchTerms}";
-					${code}`
+
+			// UserScript
+			return executeUserScript({
+				tabId: tabs[0].id, 
+				code: code,
+				nodeId: info.node.id
 			});
 		});
 
@@ -1236,9 +1286,8 @@ function executeOneClickSearch(info) {
 
 			browser.tabs.onUpdated.removeListener(listener);
 
-			waitOnInjection(tabId).then(value => {
-				highlightSearchTermsInTab(__tab, searchTerms);
-			});
+			highlightSearchTermsInTab(__tab, searchTerms);
+
 		});
 	}
 	
@@ -1255,6 +1304,7 @@ function executeOneClickSearch(info) {
 		url: "about:blank",
 		openerTabId: openerTabId
 	}).then( async tab => {
+
 		// if new window
 		if (tab.tabs) tab = tab.tabs[0];
 
@@ -1263,20 +1313,36 @@ function executeOneClickSearch(info) {
 		if ( !info.multiURL )
 			addTabTerms(info.node, tab.id, searchTerms);
 
-		browser.tabs.onUpdated.addListener(async function listener(tabId, changeInfo, __tab) {
+		// build the listener
+		async function listener(tabId, changeInfo, __tab) {
 			if ( tabId !== tab.id ) return;
+
+			console.log('received update status', changeInfo.status);
 		
 			if ( changeInfo.status !== 'complete' ) return;
 
 			browser.tabs.onUpdated.removeListener(listener);
 
-			console.log('tab took', Date.now() - start );
+			debug('tab took', Date.now() - start );
 
 			// .search.get() requires some delay
 			await new Promise(r => setTimeout(r, 500));
 
 			searchAndHighlight(tab);
-		});
+		}
+
+		// check for complete or add listener
+		browser.tabs.get(tab.id)
+			.then(_t => {
+				if (_t.status === 'complete') {
+					debug('_blank status shows complete')
+					listener(_t.id, _t, _t);
+				}
+				else {
+					debug('_blank status shows incomplete. Adding listener')
+					browser.tabs.onUpdated.addListener(listener);
+				}
+			})
 
 	}, onError);
 
@@ -1287,6 +1353,7 @@ async function executeExternalProgram(info) {
 	let node = info.node;
 	let searchTerms = info.searchTerms || info.selectionText;
 	let downloadURL = null;
+	let downloadPath = null;
 
 	if ( node.searchRegex ) {
 		try {
@@ -1296,13 +1363,81 @@ async function executeExternalProgram(info) {
 		}
 	}
 
-	let path = node.path.replace(/{searchTerms}/g, searchTerms)
-		.replace(/{url}/g, info.tab.url);
+	let path = await replaceOpenSearchParams({
+		template: node.path, 
+		searchterms: searchTerms, 
+		url: info.tab.url
+	});
 
+	/* check for prompts */
+	const rx = /(?:\{prompt(?:=(.+?))\})/g;
+	var match;
+	let new_path = path;
+	while ((match = rx.exec(path)) != null) {
+
+		let str = await promptCurrentTab(match[1]);
+
+		// check for cancel
+		if (str === null) return;
+		new_path = new_path.replace(match[0], str);
+	}
+
+	path = new_path;
+	/* end check for prompts */
+
+	// confirm the path is correct
+	//if ( !await confirmCurrentTab(`"${escapeDoubleQuotes(path)}"`) ) return;
+	
 	// {download_url} is a link to be downloaded by python and replaced by the file path
-	if ( /{download_url}/.test(path)) downloadURL = searchTerms;
+	let matches = path.match(/{download_url(?:=(.+))?}/);
+	if ( matches ) {
+		downloadURL = searchTerms;
+		downloadPath = matches[1] || null;
+	}
 
-	if ( ! await browser.permissions.contains({permissions: ["nativeMessaging"]}) ) {
+	/* download using browser UI */
+
+	if ( /^ask$/i.test(downloadPath) ) {
+
+		let id = await browserSaveAs(downloadURL);
+
+		// chrome does not wait on file naming
+		// use interval to check download status
+
+		if ( chrome ) {
+			let status = "";
+
+			browser.downloads.onChanged.addListener(info => {
+
+				if ( info.error ) status = "error";
+				if ( info.state && info.state.current === 'complete' ) status = "complete";
+			});
+
+			await new Promise(r => {
+				let ival = setInterval( () => {
+					if ( status ) {
+						clearInterval(ival);
+						r();
+					}
+				}, 1000);
+			});
+
+			if ( status === "error" ) {
+				return console.error("download failed");
+			}
+		}
+
+		let dl = await browser.downloads.search({id: id});
+
+		if ( dl.length )
+			path = path.replace(/{download_url=ask}/i, dl[0].filename);
+		else
+			return console.error("download failed");
+	}
+
+	/* end download using browser UI */
+
+	if ( !await hasPermission("nativeMessaging")) {
 		let tabs = await browser.tabs.query({active:true});
 		let tab = tabs[0];
 		let optionsTab = await notify({action: "openOptions", hashurl:"?permission=nativeMessaging#requestPermissions"});
@@ -1312,23 +1447,68 @@ async function executeExternalProgram(info) {
 		});
 	}
 
-	if ( ! await browser.permissions.contains({permissions: ["nativeMessaging"]}) ) return;
+	if ( ! await hasPermission("nativeMessaging") ) return;
 
 	try {
 		await browser.runtime.sendNativeMessage("contextsearch_webext", {verify: true});
 	} catch (error) {
-		return notify({action: "showNotification", msg: browser.i18n.getMessage('NativeAppMissing')})
+		return notify({action: "showNotification", msg: i18n('NativeAppMissing')})
 	}
 
-	let msg = {path: path, cwd:node.cwd, return_stdout: ( node.postScript ? true : false ), downloadURL: downloadURL };
-	console.log("native app message ->", msg);
+	let msg = {
+		path: path, 
+		cwd:node.cwd, 
+		return_stdout: ( node.postScript ? true : false ), 
+		downloadURL: downloadURL, 
+		downloadFolder: downloadPath || userOptions.nativeAppDownloadFolder || null 
+	};
+
+	debug("native app message ->", msg);
 
 	return browser.runtime.sendNativeMessage("contextsearch_webext", msg).then( async result => {
 		if ( node.postScript.trim() ) {
-			await browser.tabs.executeScript(info.tab.id, { code: 'result = `' + escapeBackticks(result) + '`;'});
-			await browser.tabs.executeScript(info.tab.id, { code: node.postScript });
+
+			let code = 'let result = `' + escapeBackticks(result) + '`;\n' + node.postScript;
+
+			// UserScript
+			await executeUserScript({
+				tabId: info.tab.id, 
+				code: code,
+				nodeId: node.id,
+				nativeAppResult: result // for Firefox w/o userScripts.execute()
+			});
 		}
 	});
+}
+
+function scriptToInjectableCode(o) {
+
+	const blobCode = (c, s) => {
+		return `
+			(() => {
+			  const blob = new Blob([\`CS_searchTerms = searchTerms = "` + s + `";` + c + `\`], {
+			    type: "text/javascript",
+			  });
+			  let script = document.createElement('script');
+			  script.src = URL.createObjectURL(blob);
+			  script.type = 'text/javascript';
+
+			  document.getElementsByTagName('head')[0].appendChild(script);
+			})();
+		`
+	}
+
+	const vanillaCode = (c, s) => {
+		return `CS_searchTerms = searchTerms = "${s}";${c}`;
+	}
+
+	let searchTerms = escapeDoubleQuotes(o.searchTerms);
+
+	const code = userOptions.scriptsUseBlobs 
+		? blobCode(o.code, searchTerms) 
+		: vanillaCode(o.code, searchTerms);
+
+	return code;
 }
 
 function lastSearchHandler(id, method) {
@@ -1338,7 +1518,7 @@ function lastSearchHandler(id, method) {
 	if ( !node ) return;
 	
 	userOptions.lastUsedId = id;
-	userOptions.lastUsedMethod = method;
+	userOptions.lastOpeningMethod = method;
 	
 	if ( node.type !== "folder" ) {
 		userOptions.recentlyUsedList.unshift(userOptions.lastUsedId);
@@ -1351,6 +1531,11 @@ function lastSearchHandler(id, method) {
 function isValidHttpUrl(str) {
 	let url;
 
+	if ( typeof str !== "string" ) return false;
+
+	// skip data URIs
+	if ( str.startsWith("data:")) return false;
+
 	try {
 		url = new URL(str);
 	} catch(e) {
@@ -1360,84 +1545,45 @@ function isValidHttpUrl(str) {
 	return url.protocol === "http:" || url.protocol === "https:";
 }
 
-// function getMultiSearchArray( NODE ) {
-
-// 	let recursionCheck = 0;
-// 	let nodes = [];
-
-// 	getArrayFromTemplate = ( template ) => {
-// 		try {
-// 			let parsed = JSON.parse(template);
-
-// 			if ( Array.isArray(parsed) ) return parsed;
-// 			else return [];
-// 		} catch(error) {
-// 			return [];
-// 		}
-// 	}
-
-// 	traverse = ( node ) => {
-
-// 			if ( node.type !== 'searchEngine' ) return;
-
-// 			let se = userOptions.searchEngines.find(_se => _se.id === node.id );
-
-// 			if ( !se ) return;
-
-// 			let templates = getArrayFromTemplate(se.template);
-
-// 			for ( let url of templates ) {
-
-// 				// if url and not ID
-// 				if ( isValidHttpUrl(url) ) {
-					
-// 					let _se = Object.assign({}, se);
-// 					_se.template = url;
-
-// 					// parse encoding for multi-URLs
-// 					let matches = /{encoding=(.*?)}/.exec(url);
-		
-// 					if ( matches && matches[1] )
-// 						_se.queryCharset = matches[1];
-
-// 					nodes.push(_se);
-
-// 				} else if ( findNode(userOptions.nodeTree, n => n.id === url )) {
-// 					let n = findNode(userOptions.nodeTree, n => n.id === url );
-// 					traverse(n);
-// 					nodes.push(n);
-// 				} else {
-// 					return;
-// 				}
-
-// 				recursionCheck++;
-// 			}
-
-// 		return nodes;
-// }
-
 async function openSearch(info) {
 
-	if ( info.openMethod === "openSideBarAction" ) {
-		console.log('open Firefox sidebar');
-		browser.sidebarAction.open();
-	}
+	// if ( info.openMethod === "openSideBarAction" ) {
+
+	// 	if ( browser.sideBarAction ) {
+	// 		console.log('open Firefox sidebar');
+	// 		browser.sidebarAction.open();
+	// 	}
+	// }
 	
 	if ( info.node && info.node.type === "folder" ) return folderSearch(info);
-
-	console.log(info);
 
 	var searchTerms = (info.searchTerms || info.selectionText || "").trim();
 
 	var openMethod = info.openMethod || "openNewTab";
-	var tab = info.tab || null;
-	var openUrl = info.openUrl || false;
+	var tab = info.tab || {url:"", id:0};
 	var temporarySearchEngine = info.temporarySearchEngine || null; // unused now | intended to remove temp engine
 	var domain = info.domain || null;
 	var node = info.node || findNode(userOptions.nodeTree, n => n.id === info.menuItemId) || null;
 	info.node = info.node || node; // in case it wasn't sent
+	var openerTabId = userOptions.disableNewTabSorting ? null : tab.id;
+
+	// openAsLink
+	if ( info.openUrl ) {
+
+		let q = searchTerms;
+		if (searchTerms.match(/^.*:\/\//) === null)
+			q = "http://" + searchTerms;
+
+		return openWithMethod({
+			openMethod: openMethod, 
+			url: q, 
+			openerTabId: openerTabId == -1 ? null : openerTabId, // chrome pdf reader gives tab.id of -1,
+			openInReaderMode: false
+		}).then(onCreate, onError);
+		
+	}
 	
-	if (!info.folder) delete window.folderWindowId;
+	if (!info.folder) delete self.folderWindowId;
 	
 	if ( !info.temporarySearchEngine && !info.folder && !info.openUrl) 
 		lastSearchHandler(info.menuItemId, info.openMethod);
@@ -1450,13 +1596,25 @@ async function openSearch(info) {
 		} catch ( error ) {}
 	}
 
-	if ( userOptions.multilinesAsSeparateSearches ) {
+	if ( userOptions.multilinesAsSeparateSearches && !info.multilines ) {
 
 		try {
-			searchTerms = info.quickMenuObject.searchTermsObject.selection.trim() || searchTerms;
-		} catch (err) {}
 
-		let terms = searchTerms.split('\n');
+			if ( info.quickMenuObject && isSameStringMinusLineBreaks(info.quickMenuObject.lastSelectText, info.quickMenuObject.searchTermsObject.selection) ) {
+				searchTerms = info.quickMenuObject.lastSelectText;
+				debug('multiline search', 'DOM menu');
+			}
+			else if ( info.selectionText && isSameStringMinusLineBreaks(info.selectionText, self.searchTerms)){
+				searchTerms = self.searchTerms;
+				debug('multiline search', 'context menu');
+			}
+
+		} catch (err) {
+			console.error(err);
+		}
+
+		// filter empty lines
+		let terms = searchTerms.trim().split('\n').filter(l => l);
 
 		if ( terms.length > 1 ) {
 
@@ -1466,11 +1624,21 @@ async function openSearch(info) {
 
 				// try to inject confirm dialog
 				try {
-					let valid = await browser.tabs.executeScript(info.tab.id, {	code:"hasRun;" });
+					let valid = await _executeScript({
+						func: () => hasRun,
+						tabId: info.tab.id
+					});
+
 					if ( valid ) {
-						let _confirm = await browser.tabs.executeScript(info.tab.id, {	code:`confirm('Exceeds terms limit. Continue?');` });
+						let _confirm_str = i18n("ConfirmMultiLineSearch", terms.length.toString());
 						
-						if ( !_confirm[0] ) return;
+						const _confirm = await _executeScript({
+							func: (_confirm_str) => confirm(_confirm_str),
+							args: [ _confirm_str],
+							tabId: info.tab.id
+						});
+
+						if ( !_confirm ) return;
 					}
 				} catch ( err ) { // can't inject a confirm dialog
 					console.log(err);
@@ -1485,6 +1653,7 @@ async function openSearch(info) {
 
 				let _info = Object.assign({}, info);
 				_info.searchTerms = t;
+				_info.multilines = true;
 				_info.openMethod = i ? "openBackgroundTab" : _info.openMethod;
 				delete _info.quickMenuObject;
 
@@ -1512,128 +1681,152 @@ async function openSearch(info) {
 		return executeExternalProgram(info);
 	}
 
-	var se = (node && node.id ) ? temporarySearchEngine || userOptions.searchEngines.find(_se => _se.id === node.id ) : temporarySearchEngine || null;
+	// from multisearch folderSearch()
+	if ( node && node.type === "temporarySearchEngine" ) {
+		temporarySearchEngine = node;
+	}
 
-	if ( !se && !openUrl) return false;
+	//var se = temporarySearchEngine || userOptions.searchEngines.find(_se => _se.id === node.id ) : temporarySearchEngine || null;
+	var se = temporarySearchEngine || getNodeById(node?.id) || null;
+	if ( !se ) return false;
 	
 	// check for multiple engines (v1.27+)
 	if ( se && !info.multiURL ) {
 		
 		// check for arrays
 		try {
+
+			let folder = {
+				type: "folder",
+				children: []
+			}
+
 			JSON.parse(se.template).forEach( (url, index) => {
 
 				// make sure not the same node
 				if ( url === node.id ) return;
-
-				let _info = Object.assign({multiURL: true}, info);
-				_info.openMethod = index ? "openBackgroundTab" : _info.openMethod;
 				
 				// if url and not ID
 				if ( isValidHttpUrl(url) ) {
-					
-					_info.temporarySearchEngine = Object.assign({}, se);
-					_info.temporarySearchEngine.template = url;
+
+					let tmp = {
+						template: url,
+						type: "temporarySearchEngine",
+						title: "multisearch (" + index + ")",
+						method: se.method,
+						id: gen()
+					}
 
 					// parse encoding for multi-URLs
 					let matches = /{encoding=(.*?)}/.exec(url);
 		
 					if ( matches && matches[1] )
-						_info.temporarySearchEngine.queryCharset = matches[1];
+						tmp.queryCharset = matches[1];
+
+					folder.children.push(tmp);
 
 				} else if ( findNode(userOptions.nodeTree, n => n.id === url )) {
-					delete _info.temporarySearchEngine;
-					_info.menuItemId = url;
-					_info.node = findNode(userOptions.nodeTree, n => n.id === url );
+					
+					// copy nodes to prevent overwriting hidden attribute
+					let n = JSON.parse(JSON.stringify(findNode(userOptions.nodeTree, n => n.id === url )));
+					
+					// include hidden engines in the multisearch
+					if (userOptions.multisearchIncludeHidden )
+						n.hidden = false;
+
+					folder.children.push(n);
 				} else {
 					console.log('url invalid', url);
 					return;
 				}
-				openSearch(_info);
 			});
 			
 			notify({action: "addToHistory", searchTerms: searchTerms});
+
+			// overwrite last multi-child
+			lastSearchHandler(info.menuItemId, info.openMethod);
+
+			console.log(folder);
+
+			info.node = folder;
+
+			folderSearch(info, false);
+
 			return;
 			
 		} catch (error) {
 		//	console.log(error);
 		}
 	}
-	
-	if (!tab) tab = {url:"", id:0}
-	
-	var openerTabId = userOptions.disableNewTabSorting ? null : tab.id;
-	
-	if ( !openUrl && !temporarySearchEngine && !info.multiURL ) 
+
+	if ( !temporarySearchEngine && !info.multiURL ) 
 		notify({action: "addToHistory", searchTerms: searchTerms});
 
-	if (!openUrl) {
+	// must be invalid
+	if ( !se.template) return false;
 
-		// must be invalid
-		if ( !se.template) return false;
-
-		// legacy fix
-		se.queryCharset = se.queryCharset || "UTF-8";
-		
-		if ( se.searchRegex ) {
-			try {
-				runReplaceRegex(se.searchRegex, (r, s) => {
-					searchTerms = searchTerms.replace(r, s);
-				});
-
-			} catch (error) {
-				console.error("regex replace failed");
-			}
-		}
-
-		var encodedSearchTermsObject = encodeCharset(searchTerms, se.queryCharset);
-		
-		var q = replaceOpenSearchParams({template: se.template, searchterms: encodedSearchTermsObject.uri, url: tab.url, domain: domain});
-
-		// set landing page for POST engines
-		if ( 
-			!searchTerms || // empty searches should go to the landing page also
-			(typeof se.method !== 'undefined' && se.method === "POST") // post searches should go to the lander page
-		) {
-			
-			if ( se.searchForm )
-				q = se.searchForm;
-			else {
-				let url = new URL(se.template);
-				q = url.origin + url.pathname;
-			}
-			
-		}
-	} else {	
-		// if using Open As Link from quick menu
-		q = searchTerms;
-		if (searchTerms.match(/^.*:\/\//) === null)
-			q = "http://" + searchTerms;
-	}
+	// legacy fix
+	se.queryCharset = se.queryCharset || "UTF-8";
 	
+	if ( se.searchRegex ) {
+		try {
+			runReplaceRegex(se.searchRegex, (r, s) => {
+				searchTerms = searchTerms.replace(r, s);
+			});
+
+		} catch (error) {
+			console.error("regex replace failed");
+		}
+	}
+
+	var encodedSearchTerms = encodeCharset(searchTerms, se.queryCharset);
+
+	var q = await replaceOpenSearchParams({template: se.template, searchterms: encodedSearchTerms.uri, url: tab.url, domain: domain});
+
+	// set landing page for POST engines
+	if ( 
+		!searchTerms || // empty searches should go to the landing page also
+		(se?.method === "POST") // post searches should go to the lander page
+	) {
+		
+		if ( se.searchForm )
+			q = se.searchForm;
+		else {
+			let url = new URL(se.template);
+			q = url.origin + url.pathname;
+		}
+		
+	}
+
 	openWithMethod({
 		openMethod: openMethod, 
 		url: q, 
-		openerTabId: openerTabId
+		openerTabId: openerTabId == -1 ? null : openerTabId // chrome pdf reader gives tab.id of -1
 	}).then(onCreate, onError);
 	
-	function executeSearchCode(tabId) {
-		if ( !se.searchCode ) return;
-		
-		browser.tabs.executeScript(tabId, {
-			code: `searchTerms = "${escapeDoubleQuotes(searchTerms)}"; ${se.searchCode}`,
-			runAt: 'document_idle'
+	function executeSearchCode(tabId, o) {
+		if ( !o.code ) return;
+		//self.searchTerms = searchTerms;
+
+		const injectableCode = scriptToInjectableCode({code: o.code, searchTerms: o.searchTerms});
+
+		executeUserScript({
+			tabId: tabId, 
+			code: injectableCode,
+			nodeId: o.nodeId
 		});
 	}
 	
 	function onCreate(_tab) {
 
+		if ( !_tab ) return;
+
 		// if new window
 		if (_tab.tabs) {
-			window.folderWindowId = _tab.id;
+			self.folderWindowId = _tab.id;
 			_tab = _tab.tabs[0];
 			
-			console.log('window created');
+			debug('window created');
 		}
 
 		try {
@@ -1646,60 +1839,58 @@ async function openSearch(info) {
 		browser.tabs.onUpdated.addListener(async function listener(tabId, changeInfo, __tab) {
 			
 			if ( tabId !== _tab.id ) return;
-	
+
+			// no url -- likely openAsLink
+			if (!q) return;
+
+			// ignore redirects - needs testing
+			
 			let landing_url = new URL(q);
 			let current_url = new URL(__tab.url);
-			
-			if (current_url.hostname.replace("www.", "") !== landing_url.hostname.replace("www.", "")) return;
+				
+			if ( userOptions.ignoreSearchRedirects && current_url.hostname.replace("www.", "") !== landing_url.hostname.replace("www.", "")) return;
 
 			// non-POST should wait to complete
-			if (typeof se.method === 'undefined' || se.method !== "POST" || !searchTerms) {
+			if (se?.method !== "POST" || !searchTerms) {
 
 				if ( changeInfo.status !== 'complete' ) return;
 
 				browser.tabs.onUpdated.removeListener(listener);
 				
-				waitOnInjection(tabId).then(value => {
-					highlightSearchTermsInTab(__tab, searchTerms);
-					executeSearchCode(_tab.id);
-				});
+				highlightSearchTermsInTab(__tab, searchTerms);
+				executeSearchCode(__tab.id, {code: se.searchCode, searchTerms: searchTerms, nodeId: node.id});
+
 				return;
 			}
 			
 			browser.tabs.onUpdated.removeListener(listener);
 
-			let promises = ['/lib/browser-polyfill.min.js', '/opensearch.js', '/post.js'].map( async (file) => {
-				await browser.tabs.executeScript(_tab.id, {
-					file: file,
-					runAt: 'document_start'
-				});
-			});
-			
-			await Promise.all(promises);
-			
-			browser.tabs.executeScript(_tab.id, {
-				code: `
-					let se = ${JSON.stringify(se)};
-					let _SEARCHTERMS = "${escapeDoubleQuotes(searchTerms)}";
-					post(se.template, se.params);
-					`,
-				runAt: 'document_start'
-			});
-	
-			// listen for the results to complete
-			browser.tabs.onUpdated.addListener(async function _listener(_tabId, _changeInfo, _tabInfo) {
+			await executeScripts(_tab.id, {files: ['/lib/browser-polyfill.min.js', '/opensearch.js', '/post.js']}, true);
+
+			await browser.tabs.onUpdated.addListener(async function _listener(_tabId, _changeInfo, _tabInfo) {
 					
 				if ( _tabId !== _tab.id ) return;
 
 				if ( _tabInfo.status !== 'complete' ) return;
+
 				browser.tabs.onUpdated.removeListener(_listener);
 				
-				waitOnInjection(tabId).then(value => {
-					highlightSearchTermsInTab(_tabInfo, searchTerms);
-					executeSearchCode(_tabId);
-				});
+				highlightSearchTermsInTab(_tabInfo, searchTerms);
+				executeSearchCode(_tabId, {code: se.searchCode, searchTerms: searchTerms, nodeId: node.id});
+			});
+
+			// POST
+			_executeScript({
+				func: (se, s) => {
+					window._SEARCHTERMS = s;
+					post(se.template, se.params);
+				},
+				args: [JSON.parse(JSON.stringify(se)), escapeDoubleQuotes(searchTerms)],
+				tabId: _tab.id
 			});
 		});
+
+		return _tab;
 	}
 	
 	function onError(error) {
@@ -1709,25 +1900,22 @@ async function openSearch(info) {
 }
 
 function addTabTerms(node, tabId, s) {
-	console.log('tabTerms add', node.title);
-	window.tabTerms.unshift({id: node.id, folderId: node.parentId, tabId: tabId, searchTerms: s});
+	debug('tabTerms add', node.title);
+	self.tabTerms.unshift({id: node.id, folderId: node.parentId, tabId: tabId, searchTerms: s});
 }
 
 function removeTabTerms(tabId) {
-	window.tabTerms = window.tabTerms.filter(t => t.tabId !== tabId);
+	self.tabTerms = self.tabTerms.filter(t => t.tabId !== tabId);
 }
 
 function deactivateTabTerms(tabId) {
-	
-	for ( tt in window.tabTerms) {
-		if ( tt.tabId === tabId ) {
-			tt.deactivated = true;
-		}
+	for ( tt in self.tabTerms) {
+		if ( tt.tabId === tabId ) tt.deactivated = true;
 	}
 }
 
 function getTabTermsTab(id, s) {
-	let t = window.tabTerms.find(_t => _t.id === id && _t.searchTerms === s && !_t.deactivated );
+	let t = self.tabTerms.find(_t => _t.id === id && _t.searchTerms === s && !_t.deactivated );
 	return browser.tabs.get(t.tabId);
 }
 
@@ -1746,6 +1934,9 @@ async function folderSearch(info, allowFolders) {
 		
 		info.tab = win.tabs[0];
 		info.openMethod = "openCurrentTab";	
+
+		// delay required in FF, else blank page
+		await new Promise(r => setTimeout(r, 500));
 	}
 
 	// track index outside forEach to avoid incrementing on skipped nodes
@@ -1775,9 +1966,6 @@ async function folderSearch(info, allowFolders) {
 		for (let promise of promises)
 			await promise();
 		
-		// if ( !keepMenuOpen(e, true))
-			// closeMenuRequest();
-		
 		lastSearchHandler(node.id);
 	}
 
@@ -1794,15 +1982,28 @@ function escapeBackticks(str) {
 	return str.replace(/\\([\s\S])|(`)/g,"\\$1$2");
 }
 
+function highlightInjectScripts(tab) {
+	return executeScripts(tab.id, {files: ["/lib/mark.es6.min.js", "/inject_highlight.js"], allFrames: true}, true);
+}
+
 async function highlightSearchTermsInTab(tab, searchTerms) {
 	
 	if ( !tab ) return;
 
+	// wait on /inject.js 
+	await waitOnInjection(tab.id);
+
+	// inject highlighting
+	await highlightInjectScripts(tab);
+
+	// inject results navigation
+	executeScripts(tab.id, {files: ["inject_resultsEngineNavigator.js"]}, true);
+
 	if ( userOptions.sideBar.openOnResults ) {
-		await browser.tabs.executeScript(tab.id, {
-			code: `openSideBar({noSave: true, minimized: ${userOptions.sideBar.openOnResultsMinimized}, openedOnSearchResults: true})`,
-			runAt: 'document_idle'
-		});
+		_executeScript({
+			func: () => openSideBar({noSave: true, minimized: userOptions.sideBar.openOnResultsMinimized, openedOnSearchResults: true}),
+			tabId: tab.id
+		})
 	}
 
 	if ( !userOptions.highLight.enabled ) return;
@@ -1817,9 +2018,10 @@ async function highlightSearchTermsInTab(tab, searchTerms) {
 	// 	});
 	// }
 
-	await browser.tabs.executeScript(tab.id, {
-		code: `document.dispatchEvent(new CustomEvent("CS_markEvent", {detail: {type: "searchEngine", searchTerms: "`+ escapeDoubleQuotes(searchTerms) + `"}}));`,
-		runAt: 'document_idle',
+	_executeScript({
+		func: (s) => document.dispatchEvent(new CustomEvent("CS_markEvent", {detail: {type: "searchEngine", searchTerms: s}})),
+		args: [escapeDoubleQuotes(searchTerms)],
+		tabId: tab.id,
 		allFrames: true
 	});
 
@@ -1845,6 +2047,34 @@ function getAllOpenTabs() {
 
 function encodeCharset(string, encoding) {
 
+	// encodeCharset("ハードディスク", "SHIFT_JIS"); 
+
+	try {
+		
+		if ( encoding.toLowerCase() === "none" )
+			return {ascii: string, uri: string};
+		
+		if (encoding.toLowerCase() === 'utf-8') 
+			return {ascii: string, uri: encodeURIComponent(string)};
+		
+		let uint8array = new Encoding.TextEncoder(encoding, { NONSTANDARD_allowLegacyEncoding: true }).encode(string);
+		let uri_string = "", ascii_string = "";
+		
+		for (let uint8 of uint8array) {
+			let c = String.fromCharCode(uint8);
+			ascii_string += c;
+			uri_string += (c.match(/[a-zA-Z0-9\-_.!~*'()]/) !== null) ? c : "%" + uint8.toString(16).toUpperCase();
+		}
+
+		return {ascii: ascii_string, uri: uri_string};
+	} catch (error) {
+		console.log(error.message);
+		return {ascii: string, uri: string};
+	}
+}
+
+function encodeCharsetBrowser(string, encoding) {
+
 	try {
 		
 		if ( encoding.toLowerCase() === "none" )
@@ -1869,374 +2099,6 @@ function encodeCharset(string, encoding) {
 	}
 }
 
-function updateUserOptionsVersion(uo) {
-
-	let start = Date.now();
-
-	// v1.1.0 to v 1.2.0
-	return browser.storage.local.get("searchEngines").then( result => {
-		if (typeof result.searchEngines !== 'undefined') {
-			console.log("-> 1.2.0");
-			uo.searchEngines = result.searchEngines || uo.searchEngines;
-			browser.storage.local.remove("searchEngines");
-		}
-		
-		return uo;
-	}).then( _uo => {
-	
-		// v1.2.4 to v1.2.5
-		if (_uo.backgroundTabs !== undefined && _uo.swapKeys !== undefined) {
-			
-			console.log("-> 1.2.5");
-			
-			if (_uo.backgroundTabs) {
-				_uo.contextMenuClick = "openBackgroundTab";
-				_uo.quickMenuLeftClick = "openBackgroundTab";
-			}
-			
-			if (_uo.swapKeys) {
-				_uo.contextShift = [_uo.contextCtrl, _uo.contextCtrl = _uo.contextShift][0];
-				_uo.quickMenuShift = [_uo.quickMenuCtrl, _uo.quickMenuCtrl = _uo.quickMenuShift][0];
-			}
-			
-			delete _uo.backgroundTabs;
-			delete _uo.swapKeys;
-			
-		}
-		
-		return _uo;
-		
-	}).then( _uo => {
-	
-		//v1.5.8
-		if (_uo.quickMenuOnClick !== undefined) {
-			
-			console.log("-> 1.5.8");
-			
-			if (_uo.quickMenuOnClick)
-				_uo.quickMenuOnMouseMethod = 'click';
-			
-			if (_uo.quickMenuOnMouse)
-				_uo.quickMenuOnMouseMethod = 'hold';
-			
-			if (_uo.quickMenuOnClick || _uo.quickMenuOnMouse)
-				_uo.quickMenuOnMouse = true;
-			
-			delete _uo.quickMenuOnClick;
-		}
-		
-		return _uo;
-
-	}).then( _uo => {
-		
-		if (browser.bookmarks === undefined) return _uo;
-
-		if (browser.i18n.getMessage("ContextSearchMenu") === "ContextSearch Menu") return _uo;
-		
-		console.log("-> 1.6.0");
-		
-		browser.bookmarks.search({title: "ContextSearch Menu"}).then( bookmarks => {
-
-			if (bookmarks.length === 0) return _uo;
-
-			console.log('New locale string for bookmark name. Attempting to rename');
-			return browser.bookmarks.update(bookmarks[0].id, {title: browser.i18n.getMessage("ContextSearchMenu")}).then(() => {
-				console.log(bookmarks[0]);
-			}, error => {
-				console.log(`An error: ${error}`);
-			});
-
-		});
-		
-		return _uo;
-	}).then( _uo => {
-
-		// version met
-		if (_uo.nodeTree.children) return _uo;
-	
-		console.log("-> 1.8.0");
-	
-		function buildTreeFromSearchEngines() {
-			let root = {
-				title: "/",
-				type: "folder",
-				children: [],
-				hidden: false
-			}
-
-			for (let se of _uo.searchEngines) {
-				root.children.push({
-					type: "searchEngine",
-					title: se.title,
-					hidden: se.hidden || false,
-					id: se.id
-				});
-			}
-			
-			return root;
-		}
-
-		// generate unique id for each search engine
-		for (let se of _uo.searchEngines)
-			se.id = gen();
-
-		// neither menu uses bookmarks, build from search engine list
-		if (!_uo.quickMenuBookmarks && !_uo.contextMenuBookmarks) {
-			let root = buildTreeFromSearchEngines();
-			_uo.nodeTree = root;
-			return _uo;
-		}  	
-		
-		// both menus use bookmarks, build from bookmarks
-		else if (_uo.quickMenuBookmarks && _uo.contextMenuBookmarks) {
-			return CSBookmarks.treeToFolders().then( root => {
-				_uo.nodeTree = root;
-				return _uo;
-			});
-		}
-
-		else {
-
-			return CSBookmarks.treeToFolders().then( (bmTree) => {
-				let seTree = buildTreeFromSearchEngines();
-
-				if (_uo.quickMenuBookmarks) {
-					console.log("BM tree + SE tree");
-					bmTree.children = bmTree.children.concat({type:"separator"}, seTree.children);
-
-					_uo.nodeTree = bmTree;
-					
-				} else {
-					console.log("SE tree + BM tree");
-					seTree.children = seTree.children.concat({type:"separator"}, bmTree.children);
-
-					_uo.nodeTree = seTree;
-				}
-				
-				return _uo;
-
-			});
-				
-		}
-
-	}).then( _uo => {
-		
-		if ( _uo.quickMenuItems == undefined ) return _uo;
-		
-		// fix for 1.8.1 users
-		if ( _uo.quickMenuItems != undefined && _uo.quickMenuRows != undefined) {
-			console.log('deleting quickMenuItems for 1.8.1 user');
-			delete _uo.quickMenuItems;
-			return _uo;
-		}
-		// convert items to rows
-		let toolCount = _uo.quickMenuTools.filter( tool => !tool.disabled ).length;
-		
-		// any position but top is safe to ignore
-		if (_uo.quickMenuToolsPosition === 'hidden')
-			toolCount = 0;
-		
-		let totalTiles = toolCount + _uo.quickMenuItems;
-		
-		let rows = Math.ceil(totalTiles / _uo.quickMenuColumns);
-		
-		if ( _uo.quickMenuUseOldStyle )
-			rows = totalTiles;
-
-		_uo.quickMenuRows = rows;
-		
-		return _uo;
-	}).then( _uo => {
-		
-		if (!_uo.searchEngines.find(se => se.hotkey) ) return _uo;
-		
-		console.log("-> 1.8.2");
-		
-		_uo.searchEngines.forEach( se => {
-			if (se.hotkey) {
-				let nodes = findNodes(_uo.nodeTree, node => node.id === se.id);
-				nodes.forEach(node => {
-					node.hotkey = se.hotkey;
-				});
-				
-				delete se.hotkey;
-			}
-		});
-		
-		return _uo;
-		
-	}).then( _uo => {
-		
-		if ( !_uo.sideBar.type ) return _uo;
-		
-		console.log("-> 1.9.7");
-		
-		_uo.sideBar.windowType = _uo.sideBar.type === 'overlay' ? 'undocked' : 'docked';
-		delete _uo.sideBar.type;
-		
-		_uo.sideBar.offsets.top = _uo.sideBar.widget.offset;
-
-		return _uo;
-		
-	}).then( _uo => {
-		
-		// remove campaign ID from ebay template ( mozilla request )
-		
-		let index = _uo.searchEngines.findIndex( se => se.query_string === "https://rover.ebay.com/rover/1/711-53200-19255-0/1?ff3=4&toolid=20004&campid=5338192028&customid=&mpre=https://www.ebay.com/sch/{searchTerms}" );
-		
-		if ( index === -1 ) return _uo;
-
-		console.log("-> 1.14");
-		
-		_uo.searchEngines[index].query_string = "https://www.ebay.com/sch/i.html?_nkw={searchTerms}";
-
-		return _uo;	
-		
-	}).then( _uo => {
-		
-		if ( _uo.nodeTree.id ) return _uo;
-		
-		console.log("-> 1.19");
-		
-		findNodes(_uo.nodeTree, node => {
-			if ( node.type === "folder" && !node.id )
-				node.id = gen();
-		});
-
-		return _uo;	
-	}).then( _uo => {
-		
-		// delete se.query_string in a future release
-		// if ( !_uo.searchEngines.find( se => se.query_string ) ) return _uo;
-
-		let flag = false;
-		
-		_uo.searchEngines.forEach( (se,index,arr) => {
-			if ( se.query_string ) {
-				
-				if ( se.query_string.length > se.template.length) {
-					console.log("replacing template with query_string", se.template, se.query_string);
-					arr[index].template = arr[index].query_string;
-				}
-				
-				arr[index].query_string = arr[index].template;
-
-				delete se.query_string;
-
-				flag = true;
-			}
-		});
-
-		if ( flag ) console.log("-> 1.27");
-
-		return _uo;	
-	}).then( _uo => {
-
-		// replace hotkeys for sidebar ( quickMenuHotkey ) and findbar
-		if ( 'quickMenuHotkey' in _uo ) {
-			let enabled = _uo.quickMenuOnHotkey;
-			let key = _uo.quickMenuHotkey;
-
-			if ( 'key' in key ) {
-				key.id = 4;
-				key.enabled = enabled;
-
-				console.log('userShortcuts', _uo.userShortcuts);
-
-				let us_index = _uo.userShortcuts.findIndex(s => s.id === 4 );
-				if ( us_index !== -1 ) _uo.userShortcuts[us_index] = key;
-				else _uo.userShortcuts.push(key);
-			}
-
-		}
-
-		if ( 'hotKey' in _uo.highLight.findBar ) {
-			let enabled = _uo.highLight.findBar.enabled;
-			let key = _uo.highLight.findBar.hotKey;
-
-			if ( 'key' in key ) {
-				key.id = 1;
-				key.enabled = enabled;
-
-				let us = _uo.userShortcuts.find(s => s.id === 1 );
-				if ( us ) _uo.userShortcuts[_uo.userShortcuts.indexOf(us)] = key;
-				else _uo.userShortcuts.push(key);
-			}
-			console.log("-> 1.29");
-		}
-
-		if ( !_uo.highLight.styles.find(s => s.background !== "#000000" && s.color !== "#000000") ) {
-			console.log('resetting highLight.styles');
-			_uo.highLight.styles = defaultUserOptions.highLight.styles; 
-			_uo.highLight.activeStyle = defaultUserOptions.highLight.activeStyle; 
-		}
-
-		return _uo;
-
-	}).then( _uo => {
-
-		// groupFolder object changed from true/false to false/inline/block
-		findNodes(_uo.nodeTree, n => {
-
-			if ( !n.groupFolder ) return;
-
-			if ( n.groupFolder === true ) {
-				n.groupFolder = "inline";
-				console.log(n.title, "groupFolder changed to inline");
-			} else if ( n.groupFolder === "none" ) {
-				n.groupFolder = false;
-				console.log(n.title, "groupFolder changed to false");
-			}
-		});
-
-		return _uo;
-	}).then( _uo => {
-
-		// 1.32
-		if ( _uo.searchBarIcon.indexOf('icon48.png') )
-			_uo.searchBaricon = 'icons/icon.svg'
-		return _uo;
-
-	}).then( _uo => {
-
-		if ( _uo.hasOwnProperty("forceOpenReultsTabsAdjacent") ) {
-			_uo.forceOpenResultsTabsAdjacent = _uo.forceOpenReultsTabsAdjacent;
-			delete _uo.forceOpenReultsTabsAdjacent;
-		}
-		return _uo;
-
-	}).then( _uo => {
-
-		findNodes(_uo.nodeTree, n => {
-			if ( ['folder', 'separator', 'bookmark'].includes(n.type) ) return;
-
-			if ( !n.hasOwnProperty('contexts') )
-				n.contexts = 32; // selection)
-		})
-		return _uo;
-
-	}).then( _uo => {
-
-		if ( _uo.rightClickMenuOnMouseDownFix )
-			_uo.quickMenuMoveContextMenuMethod = "dblclick";
-
-		delete _uo.rightClickMenuOnMouseDownFix;
-		return _uo;
-	}).then( _uo => { // final cleanup
-
-		// remove duplicates
-		_uo.searchBarHistory = [...new Set([..._uo.searchBarHistory].reverse())].reverse();
-
-		// set version
-		_uo.version = browser.runtime.getManifest().version;
-		return _uo;
-
-	}).then( _uo => {
-		console.log('Done ->', _uo.version, Date.now() - start);
-		return _uo;
-	});
-}
-
 function resetPersist() {
 // turn off if persist = false 
 	userOptions.quickMenuTools.forEach( (tool,index) => { 
@@ -2246,7 +2108,12 @@ function resetPersist() {
 }
 
 function setIcon() {
-	browser.browserAction.setIcon({path: userOptions.searchBarIcon || 'icons/logo_notext.svg'});
+	try {
+		if ( browser.action ) // v3
+			browser.action.setIcon({path: userOptions.searchBarIcon || 'icons/logo_notext.svg'});
+		else if ( browser.browser_action ) // v2
+			browser.browserAction.setIcon({path: userOptions.searchBarIcon || 'icons/logo_notext.svg'});
+	} catch (error) {}
 }
 
 async function checkForOneClickEngines() {
@@ -2268,16 +2135,20 @@ async function checkForOneClickEngines() {
 		
 		if ( found ) return;
 
-		let node = {
-			type: "oneClickSearchEngine",
-			title: engine.name,
-			icon: engine.favIconUrl || browser.runtime.getURL('icons/search.svg'),
-			hidden: false,
-			id: gen()
-		}
+		if ( userOptions.autoImportFirefoxEngines ) {
 
-		console.log('adding One-Click engine ' + engine.name);
-		userOptions.nodeTree.children.push(node);
+			let node = {
+				type: "oneClickSearchEngine",
+				title: engine.name,
+				icon: engine.favIconUrl || browser.runtime.getURL('icons/search.svg'),
+				hidden: false,
+				contexts: 32,
+				id: gen()
+			}
+
+			console.log('adding One-Click engine ' + engine.name);
+			userOptions.nodeTree.children.push(node);
+		}
 		
 		newEngineCount++;
 		
@@ -2323,10 +2194,9 @@ function dataToSearchEngine(data) {
 	// build search engine from form data
 	let se = {
 		"searchForm": data.origin, 
-		"icon_url": data.favicon_href || data.origin + "/favicon.ico",
+		"icon": data.favicon_href || data.origin + "/favicon.ico",
 		"title": data.name || data.title,
-		"order":userOptions.searchEngines.length, 
-		"icon_base64String": "", 
+		"order":findNodes(userOptions.nodeTree, n => n.type === "searchEngine").length, 
 		"method": data.method, 
 		"params": params, 
 		"template": template, 
@@ -2342,170 +2212,205 @@ function dataToSearchEngine(data) {
 
 }
 
-function readOpenSearchUrl(url) {
-	return new Promise( async (resolve, reject) => {
-		
-		let t = setTimeout(() => {
-			console.error('Error fetching ' + url + " This may be due to Content Security Policy https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP");
-			
-			reject(false);
-		}, 2000);
-		
-		let resp = await fetch(url);
-		let text = await resp.text();
-		
-		let parsed = new DOMParser().parseFromString(text, 'application/xml');
-
-		if (parsed.documentElement.nodeName=="parsererror") {
-			console.log('xml parse error');
-			clearTimeout(t);
-			resolve(false);
-		}
-		
-		clearTimeout(t);
-		resolve(parsed);
-	});
-}
-
-function openSearchXMLToSearchEngine(xml) {
-		
-	let se = {};
-
-	let shortname = xml.documentElement.querySelector("ShortName");
-	if (shortname) se.title = shortname.textContent;
-	else return Promise.reject();
-	
-	let description = xml.documentElement.querySelector("Description");
-	if (description) se.description = description.textContent;
-	else return Promise.reject();
-	
-	let inputencoding = xml.documentElement.querySelector("InputEncoding");
-	if (inputencoding) se.queryCharset = inputencoding.textContent.toUpperCase();
-	
-	let url = xml.documentElement.querySelector("Url[template]");
-	if (!url) return Promise.reject();
-	
-	let template = url.getAttribute('template');
-	if (template) se.template = template;
-	
-	let searchform = xml.documentElement.querySelector("moz\\:SearchForm");
-	if (searchform) se.searchForm = searchform.textContent;
-	else if (template) se.searchForm = new URL(template).origin;
-	
-	let image = xml.documentElement.querySelector("Image");
-	if (image) se.icon_url = image.textContent;
-	else se.icon_url = new URL(template).origin + '/favicon.ico';
-	
-	let method = url.getAttribute('method');
-	if (method) se.method = method.toUpperCase() || "GET";
-
-	let params = [];
-	for (let param of url.getElementsByTagName('Param')) {
-		params.push({name: param.getAttribute('name'), value: param.getAttribute('value')})
-	}
-	se.params = params;
-	
-	if (se.params.length > 0 && se.method === "GET") {
-		se.template = se.template + ( (se.template.match(/[=&\?]$/)) ? "" : "?" ) + nameValueArrayToParamString(se.params);
-	}
-	
-	se.id = gen();
-
-	return loadRemoteIcon({
-		searchEngines: [se],
-		timeout:5000
-	});
-
-}
-
 function isAllowedURL(_url) {
+
+	// checks url against blockList and blockListAsWhitelist options
+
+	function matchPatternToRegExp(pattern) {
+
+		// test for pure regex
+		try {
+			let regex = new RegExp(pattern);
+			return regex;
+		} catch( err ) {}
+	
+		// test for <all_urls>
+		if (pattern === '<all_urls>') return /.*/;
+
+		// test for blank
+		if ( !pattern.trim() ) return /\b\B/;
+
+		// test for disabled
+		if ( /^!|^#/.test(pattern) ) return /\b\B/;
+
+		const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+		return new RegExp(`^${escaped}$`);
+	}
+
+	function urlMatchesAnyExtensionPattern(url, patternStrings) {
+		const regexes = patternStrings.map(matchPatternToRegExp);
+		return regexes.some(regex => regex.test(url));
+	}
+
+	let match = false;
 
 	try {
 		let url = new URL(_url);
-
-		// test for pure hostname
-		if ( userOptions.blockList.includes(url.hostname)) return false;
-
-		for ( let pattern of userOptions.blockList) {
-
-			// skip blank
-			if ( !pattern.trim() ) continue;
-
-			// skip disabled
-			if ( /^!|^#/.test(pattern) ) continue
-
-			// test for pure regex
-			try {
-				let regex = new RegExp(pattern);
-				if ( regex.test(url.href)) {
-					console.log(url.href + " matches " + pattern);
-					return false;
-				}
-				continue;
-			} catch( err ) {}
-			
-			// test for wildcards
-			try {
-				let regex = new RegExp(pattern.replace(/\*/g, "[^ ]*").replace(/\./g, "\\."));
-				if ( regex.test(url.hostname) || regex.test(url.href)) {
-					console.log(url.href + " matches " + pattern);
-					return false;
-				}
-				continue;
-			} catch (err) {}
+		if ( urlMatchesAnyExtensionPattern(url.href, userOptions.blockList) ) {
+			match = true;
 		}
-	} catch (err) { console.log('bad url for tab', _url)}
+	} catch (err) { console.log('bad url for tab', _url, err)}
 
-	return true;
+	debug('isAllowedURL', _url, match, userOptions.blockListAsWhitelist);
+
+	if ( match ) {
+		if ( userOptions.blockListAsWhitelist ) return true;
+		if ( !userOptions.blockListAsWhitelist ) return false;
+	} else {
+		if ( userOptions.blockListAsWhitelist ) return false;
+		if ( !userOptions.blockListAsWhitelist ) return true;
+	}
 }
 
-async function injectContentScripts(tab, frameId) {
+async function executeScripts(tabId, options = {}, checkHasRun) {
 
-	//let contentType = await browser.tabs.executeScript(tab.id, { code: "document.contentType", matchAboutBlank:false, frameId: frameId });
+	if ( options.allFrames ) {
+
+		delete options.allFrames;
+
+		return new Promise(async r => {
+			let frames = await browser.webNavigation.getAllFrames({tabId: tabId});
+
+			for ( let frame of frames ) {
+				await executeScripts(tabId, Object.assign({}, options, {frameId: frame.frameId}), checkHasRun);
+			}
+
+			r();
+		});
+	}
+
+	let blacklist = options.blacklist || [];
+
+	let tab = await browser.tabs.get(tabId);
+
+	if ( !isAllowedURL(tab.url) ) return false;
+
+	if ( !await isTabScriptable(tabId, options.frameId || 0) ) return false;
+
+	// do not run on extension pages
+	if ( tab.url.startsWith(await browser.runtime.getURL("")) ) return false;
 
 	// filter documents that can't attach menus
-	let isHTML = await browser.tabs.executeScript(tab.id, { code: "document.querySelector('html') ? true : false", matchAboutBlank:false, frameId: frameId });
-	if ( !isHTML.shift() ) return;
+	let isHTML = await _executeScript({
+		func: () => document && document.querySelector('html') ? true : false,
+		tabId: tabId,
+		frameId: options.frameId || 0,
+		injectImmediately: true
+	})
 
-	let check = await browser.tabs.executeScript(tab.id, { code: "window.hasRun", matchAboutBlank:false, frameId: frameId });
-	if ( check[0] && check[0] === true ) {
-		console.log('already injected', tab.url, frameId);
-		return;
-	}
+	if ( !isHTML ) return false;
+
+	// filter popup windows 
+	if ( self.popupWindows.includes(tab.windowId))
+		blacklist = ['/inject_sidebar.js'];
 
 	onFound = () => {}
-	onError = (err) => {console.log(err, tab.url)}
+	onError = err => {console.log(err)}
+
+	const files = options.files;
+	delete options.files;
+
+	for ( const file of files ) {
+
+		if ( blacklist.includes(file) ) continue;
+
+		try {
+
+			if ( checkHasRun ) {
+
+				let check = await _executeScript({
+					func: (file) => (typeof window.CS_HASRUN !== 'undefined' && window.CS_HASRUN[file]),
+					args: [file],
+					tabId: tabId,
+					frameId: options.frameId || 0,
+					injectImmediately: true
+				})
+
+				if ( check ) {
+					debug('already injected', file, tabId, options.frameId || 0);
+					continue;
+				}
+			}
+
+			await _executeScript({
+				file: file,
+				tabId: tabId,
+				frameId: options.frameId || 0,
+				injectImmediately: true
+			});
+
+			debug('injected', file, tabId, options.frameId || 0);
+			if ( checkHasRun ) {
+
+				await _executeScript({
+					func: (file) => { window.CS_HASRUN = window.CS_HASRUN || []; window.CS_HASRUN[file] = true;},
+					args: [file],
+					tabId: tabId,
+					frameId: options.frameId || 0,
+					injectImmediately: true	
+				})
+
+			}
+		} catch (error) {
+			debug(tabId, error);
+		}
+	}
+}
+
+async function injectContentScripts(tab, frameId = 0) {
+
+	// skip frames without host permissions
+	// checked again in executeScripts() but also skips CSS injection
+	if ( !await isTabScriptable(tab.id, frameId) ) return false;
 
 	// inject into any frame
-	[
-		"/lib/browser-polyfill.min.js",
-		"/lib/crossbrowser.js",
-		"/inject.js",
-		"/lib/mark.es6.min.js",
-		"/inject_highlight.js",
-		"/hotkeys.js",
-		"/defaultShortcuts.js",
-		"/dragshake.js",
-		"/tools.js", // for shortcuts
-		"/utils.js" // for isTextBox
-	].forEach(js => browser.tabs.executeScript(tab.id, { file: js, matchAboutBlank:false, frameId: frameId, runAt: "document_end"}).then(onFound, onError))
-	browser.tabs.insertCSS(tab.id, {file: "/inject.css", matchAboutBlank:false, frameId: frameId, cssOrigin: "user"}).then(onFound, onError);
+	// used with init_content.js to only inject when window receives focus
+	await executeScripts(tab.id, {
+		files: [
+			"/utils.js", // for isTextBox
+			"/nodes.js", // for shortcuts
+			"/Shortcuts.js",
+			"/inject.js",
+			"/contexts.js",
+			"/tools.js" // for shortcuts
+		], frameId: frameId, runAt: "document_start"
+	}, true);
+
+	_insertCSS({tabId: tab.id, frameId: frameId, file: "/inject.css"});
 
 	if ( frameId === 0 ) { /* top frames only */
-		[
-			
-			"/nodes.js",
-			"/opensearch.js",
-			"/searchEngineUtils.js",
-			"/dock.js",
-			"/inject_sidebar.js",
-			"/inject_customSearch.js",
-			"/resizeWidget.js"/*,
-			"/inject_speedDial.js"*/
-		].forEach(js => browser.tabs.executeScript(tab.id, { file: js, matchAboutBlank:false, runAt: "document_end"}).then(onFound, onError))
-		browser.tabs.insertCSS(tab.id, {file: "/inject_sidebar.css", matchAboutBlank:false, cssOrigin: "user"}).then(onFound, onError);
+		await executeScripts(tab.id, {
+			files: [
+				"/inject_addContextSearchEngine.js",
+				"/iconUtils.js",
+				"/searchEngineUtils.js"
+			], runAt: "document_start"
+		}, true);
 	}
 
+	(async() => {
+
+		// open findbar on pageload if set
+		if ( frameId === 0 && userOptions.highLight.findBar.startOpen) {
+			await highlightInjectScripts(tab);
+			let isOpen = await notify({action: "getFindBarOpenStatus"});
+			if ( isOpen ) return;
+
+			notify({action: "updateFindBar", options: userOptions.highLight.findBar.markOptions}, tab);
+		}
+
+		// open sidebar on pageload if set
+		if ( frameId === 0 && ( userOptions.sideBar.startOpen || userOptions.sideBar.widget.enabled )) {
+			await executeScripts(tab.id, {files: ["/dock.js", "resizeWidget.js", "/inject_sidebar.js"]}, true);
+
+			if ( userOptions.sideBar.widget.enabled )
+				notify({action: "makeOpeningTab"}, tab);
+
+			if ( userOptions.sideBar.startOpen )
+				notify({action: "openSideBar"}, tab);
+
+		}
+	})();
 }
 
 function waitOnInjection(tabId) {
@@ -2525,7 +2430,7 @@ function waitOnInjection(tabId) {
 		new Promise(r => {
 			timeout = setTimeout(() => {
 				cleanup();
-				console.error('waitOnInjection timeout', tabId);
+				debug('waitOnInjection timeout', tabId);
 				r(false);
 			}, userOptions.waitOnInjectionTimeout);
 		}),
@@ -2534,24 +2439,29 @@ function waitOnInjection(tabId) {
 		new Promise(r => {
 			interval = setInterval(async () => {
 				try {
-					let result = await browser.tabs.executeScript(tabId, { code: "window.hasRun"} );
 
-					if ( result[0] ) {
+					let result = await _executeScript({
+						func: () => window.CS_HASRUN && window.CS_HASRUN['/inject.js'],
+						tabId: tabId
+					});
+
+					if ( result ) {
 						cleanup();
-						console.log(`waitOnInjection (tab ${tabId}) took ${Date.now() - start}ms`);
+						debug(`waitOnInjection (tab ${tabId}) took ${Date.now() - start}ms`);
 						r(true);
 					}
 
 				} catch ( error ) {
 					cleanup();
-					console.error('waitOnInjection failed', tabId);
+					debug('waitOnInjection failed', tabId);
 					r(false);
-				}				
-			}, 500);
+				}
+			}, 250);
 		})
 	]);
 }
 
+// test code
 async function scrapeBookmarkIcons() {
 	let bms = await CSBookmarks.treeToFolders("root________");
 	findNode(bms, n => {
@@ -2573,8 +2483,8 @@ async function scrapeBookmarkIcons() {
 			let url = new URL(_url);
 			console.log('fetching', url.origin);
 			var response = await fetch(url.origin + "/favicon.ico");
-		    switch (response.status) {
-		        // status "OK"
+			switch (response.status) {
+				// status "OK"
 				case 200:
 					console.log(url.origin + "/favicon.ico found!");
 					// var template = await response.text();
@@ -2585,22 +2495,280 @@ async function scrapeBookmarkIcons() {
 				case 404:
 					console.log('Not Found');
 					break;
-		    }
+			}
 		} catch ( error ) {}
 	} 
-
-
-    // var response = await fetch('https://google.com ');
-    // switch (response.status) {
-    //     // status "OK"
-    //     case 200:
-    //         var template = await response.text();
-
-    //         console.log(template);
-    //         break;
-    //     // status "Not Found"
-    //     case 404:
-    //         console.log('Not Found');
-    //         break;
-    // }
 }
+
+function userInputCurrentTab(func, str) {
+
+	let id = gen();
+
+	browser.tabs.query({currentWindow: true, active: true}).then( async tabs => {
+
+		let tab = tabs[0];
+
+		if ( ! await isTabScriptable(tab.id) ) {
+			tab = await browser.tabs.create({
+				url: browser.runtime.getURL("blank.html")
+			});
+		}
+		
+		_executeScript({
+			tabId: tab.id,
+			func: (func, message, id, tabId) => {
+					setTimeout(() => {
+						let str = "";
+
+						if ( func === "prompt")
+							str = prompt(message);
+						if ( func === "confirm")
+							str = confirm(message);
+
+						browser.runtime.sendMessage({output:str, id: id, tabId: tabId});
+					}, 100);
+				},
+			args: [func, str, id, tabs[0] !== tab ? tab.id : -1 ]
+		})
+	});
+
+	return new Promise(resolve => {
+		browser.runtime.onMessage.addListener(function listener(result, sender) {
+
+			if ( !result.id || result.id !== id ) return;
+
+			browser.runtime.onMessage.removeListener(listener);
+
+			if ( result.tabId !== -1 ) {
+				browser.tabs.update(result.tabId, {active: false}).then(() => {
+					browser.tabs.remove(result.tabId);
+				});				
+			}
+
+  			resolve(result.output);
+		});
+	});
+}
+
+async function isTabScriptable(tabId, frameId = 0) {
+	try {
+		let result = await _executeScript({func: () => true, tabId: tabId, frameId: frameId, injectImmediately: true});
+		return result ? true : false;
+	} catch ( error ) {
+		return false;
+	}
+}
+
+promptCurrentTab = (str) => userInputCurrentTab("prompt", str);
+confirmCurrentTab = (str) => userInputCurrentTab("confirm", str);
+
+async function browserSaveAs(url) {
+	if ( !await hasPermission("downloads") ) {
+		let optionsTab = await notify({action: "openOptions", hashurl:"?permission=downloads#requestPermissions"});
+		return;
+	}
+
+	return browser.downloads.download({url: url, saveAs: true});
+}
+
+async function executeUserScript(o) {
+
+	if ( browser?.scripting?.executeScript ) { // v3
+		let hasUserScriptsPermission = await hasPermission("userScripts");
+		if ( !hasUserScriptsPermission ) {
+			let optionsTab = await notify({action: "openOptions", hashurl:"?permission=userScripts#requestPermissions"});
+			return;
+		}
+
+		// chrome catch missing userScripts permisison
+		if ( hasUserScriptsPermission && !browser.userScripts ) {
+
+			// alert the user
+			let result = await _executeScript({
+				tabId: o.tabId,
+				func: (msg) => confirm(msg),
+				args: [i18n("UserScriptsMessageChrome")]
+			})
+
+			// open the extension settings
+			if ( result ) {
+				browser.tabs.create({
+					url: "chrome://extensions/?id=" + browser.runtime.id
+				});
+			}
+
+			return;
+		}
+
+		// chrome
+		if ( hasUserScriptsExecute()) {
+
+			return browser.userScripts.execute({
+				target: { tabId: o.tabId },
+				world: "USER_SCRIPT",
+				js: [{ code: o.code }]
+			});
+
+		} else { // firefox
+
+			let id = o.nodeId + ( ("nativeAppResult" in o ) ? "_postscript" : "");
+
+			debug('executeUserScript():firefox', id, self.searchTerms);
+			
+			return browser.scripting.executeScript({
+				target: { tabId: o.tabId },
+				func: (_id, _str, _result) => { 
+					searchTerms = _str;
+					result = _result;
+					userScripts[_id](); 
+				},
+				args: [id, self.searchTerms, o.nativeAppResult || ""],
+				world: "MAIN"
+			});
+		}
+	} else { // v2
+		return browser.tabs.executeScript(tabId, {
+			code: code
+		});
+	}
+}
+
+function registerAllUserScripts() {
+
+	// no permission
+	if ( typeof browser.userScripts === 'undefined' ) return Promise.resolve(false);
+
+	// better method (chrome)
+	if ( hasUserScriptsExecute() ) return Promise.resolve(false);
+
+	const js = [];
+
+	traverseNodes(userOptions.nodeTree, n => {
+
+		let searchCode = n.searchCode;
+
+		if ( n.type === 'searchEngine') {
+			let se = getNodeById(n.id);
+			searchCode = se.searchCode;
+		}
+
+		if ( searchCode ) {
+			let code = "userScripts['" + n.id + "'] = function() {\n" 
+				+ searchCode 
+				+ "\n};"
+
+			js.push({code: code});
+			debug('registering script for ' + n.title);
+		}
+
+		if ( n.postScript ) {
+				let code = "userScripts['" + n.id + "_postscript'] = function() {\n" 
+				+ n.postScript 
+				+ "\n};";
+
+			js.push({code: code});
+			debug('registering script for ' + n.title);
+		}
+	});
+
+	// register the script array, then check each script individually to catch errors
+	return browser.userScripts.register([{
+		id: 'userScripts',
+		world: 'MAIN',
+		matches: ["<all_urls>"],
+		js: [{code: "const userScripts = {};"}]
+	}]).then(() => {
+		for ( j of js ) {
+			browser.userScripts.register([{
+				id: gen(),
+				world: 'MAIN',
+				matches: ["<all_urls>"],
+				js: [j]
+			}]).catch(error => {
+				console.log("error registering a user script", error);
+			});
+		}
+	});
+}
+
+function unregisterAllUserScripts() {
+
+	// no permission
+	if ( typeof browser.userScripts === 'undefined' ) return Promise.resolve(false);;
+
+	// better method (chrome)
+	if ( hasUserScriptsExecute() ) return Promise.resolve(false);;
+
+	return browser.userScripts.unregister({});
+}
+
+function updateUserScripts() {
+	return unregisterAllUserScripts()
+		.then(() => registerAllUserScripts());
+}
+
+async function _insertCSS(o) {
+	if ( browser?.scripting?.insertCSS ) {
+		const insertOptions = {
+			target: {
+				tabId: o.tabId,
+				frameIds: [o.frameId],
+				allFrames: o.allFrames
+			},
+			files: [o.file],
+			css: o.css,
+			origin: "USER"
+		}
+
+		if ( !o.file ) delete insertOptions.files;
+		if ( !o.css ) delete insertOptions.css;
+		if ( !o.hasOwnProperty("allFrames") ) delete insertOptions.target.allFrames;
+		if ( !o.hasOwnProperty("frameId") ) delete insertOptions.target.frameIds;
+
+		return o.removeCSS 
+			? browser.scripting.removeCSS(insertOptions)
+			: browser.scripting.insertCSS(insertOptions);
+	} else {
+		const insertOptions = {
+			file: o.file , 
+			frameId: o.frameId, 
+			code: o.css, 
+			allFrames: o.allFrames,
+			cssOrigin: "user"
+		}
+
+		if ( !o.file ) delete insertOptions.file;
+		if ( !o.css ) delete insertOptions.code;
+		if ( !o.hasOwnProperty("allFrames") ) delete insertOptions.allFrames;
+		if ( !o.hasOwnProperty("frameId") ) delete insertOptions.frameId;
+
+		return o.removeCSS
+			? browser.tabs.removeCSS(o.tabId, insertOptions)
+			: browser.tabs.insertCSS(o.tabId, insertOptions);
+	}
+}
+
+async function _removeCSS(o) {
+	o.removeCSS = true;
+	return _insertCSS(o);
+}
+
+// keep background alive
+function keepBackgroundAlive() {
+
+	function saveTimestamp() {
+
+		if ( !userOptions.keepBackgroundAlive ) return;
+		const timestamp = new Date().toISOString();
+
+		browser.storage.session.set({ timestamp }, () => {
+			console.log('timestamp saved to `browser.storage.session`', timestamp);
+		});
+	}
+
+	const SAVE_TIMESTAMP_INTERVAL_MS = 25 * 1000;
+
+	saveTimestamp();
+	setInterval(saveTimestamp, SAVE_TIMESTAMP_INTERVAL_MS);
+}
+

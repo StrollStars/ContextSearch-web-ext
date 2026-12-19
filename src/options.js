@@ -1,14 +1,30 @@
-window.browser = (function () {
-  return window.msBrowser ||
-    window.browser ||
-    window.chrome;
-})();
-
 // not jQuery 
 var $ = s => document.getElementById(s) || document.querySelector(s);
 
 // array for storage.local
 var userOptions = {};
+
+var userOptionsHasUpdated = false;
+
+browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
+
+	if ( message.userOptions && message.source && message.source.url != window.location.href) {
+
+		if ( // only prompt and reload if the nodeTree has changed
+			JSON.stringify(message.userOptions.nodeTree) != JSON.stringify(userOptions.nodeTree)
+		//	confirm("Options have been updated by another tab. Reload? ")
+		) return window.location.reload();
+
+		console.log('updating userOptions');
+		userOptions = message.userOptions;
+		restoreOptions(userOptions);
+	}
+});
+
+// show instructions
+$("#selectMozlz4FileButton").addEventListener('click', async ev => {
+	if ( !confirm(i18n("ImportDescription"))) ev.preventDefault();
+});
 
 // Browse button for manual import
 $("#selectMozlz4FileButton").addEventListener('change', ev => {
@@ -16,9 +32,8 @@ $("#selectMozlz4FileButton").addEventListener('change', ev => {
 	let searchEngines = [];
 	let file = ev.target.files[0];
 	
-	if ( $('#cb_overwriteOnImport').checked && confirm(browser.i18n.getMessage("ConfirmDeleteCustomSearchEngines")) ) {
-		userOptions.nodeTree.children = [];
-		userOptions.searchEngines = [];
+	if ( $('#cb_overwriteOnImport').checked && confirm(i18n("ConfirmDeleteCustomSearchEngines")) ) {
+		userOptions.nodeTree.children = defaultEngines;
 	}
 	
 	readMozlz4File(file, text => { // on success
@@ -30,7 +45,7 @@ $("#selectMozlz4FileButton").addEventListener('change', ev => {
 		$('#status_div').style.display='inline-block';
 		statusMessage({
 			img: browser.runtime.getURL("icons/spinner.svg"),
-			msg: browser.i18n.getMessage("LoadingRemoteContent"),
+			msg: i18n("LoadingRemoteContent"),
 			color: "transparent",
 			invert: false
 		});
@@ -39,22 +54,22 @@ $("#selectMozlz4FileButton").addEventListener('change', ev => {
 		
 		for (let se of searchEngines) {
 			
-			if (!userOptions.searchEngines.find( _se => _se.title === se.title)) {
-				console.log(se.title + " not included in userOptions.searchEngines");
+			if (!nameExists(se.title)) {
+				console.log(se.title + " not found");
 				
-				// add to searchEngines
-				newEngines.push(se);
-				
-				let node = {
+				let node = Object.assign({
 					type: "searchEngine",
 					title: se.title,
 					id: se.id,
 					hidden: se.hidden || false
-				}
+				}, se);
+
+				// add to searchEngines
+				newEngines.push(node);
 
 				// replace one-click nodes with same name
 				let ocn = findNodes(userOptions.nodeTree, (_node, parent) => {
-					if ( _node.type === 'oneClickSearchEngine' && _node.title === se.title ) {
+					if ( _node.type === 'oneClickSearchEngine' && _node.title === node.title ) {
 						parent.children.splice(parent.children.indexOf(_node), 1, node);
 						return true;
 					}
@@ -77,28 +92,26 @@ $("#selectMozlz4FileButton").addEventListener('change', ev => {
 			searchEngines: newEngines, // 1.3.2+
 		}).then( (details) => {
 			
-			// append the new engines
-			userOptions.searchEngines = userOptions.searchEngines.concat(details.searchEngines);
 			saveOptions();
 			
 			if (details.hasFailedCount) {
 				statusMessage({
 					img: "icons/alert.svg",
-					msg: browser.i18n.getMessage("LoadingRemoteContentFail").replace("%1", details.hasFailedCount),
+					msg: i18n("LoadingRemoteContentFail").replace("%1", details.hasFailedCount),
 					color: "transparent",
 					invert: false
 				});
 			} else if (details.hasTimedOut) {
 				statusMessage({
 					img: "icons/alert.svg",
-					msg: browser.i18n.getMessage("LoadingRemoteContentTimeout"),
+					msg: i18n("LoadingRemoteContentTimeout"),
 					color: "transparent",
 					invert: false
 				});
 			} else {
 				statusMessage({
 					img: "icons/checkmark.svg",
-					msg: browser.i18n.getMessage("ImportedEngines").replace("%1", searchEngines.length).replace("%2", details.searchEngines.length),
+					msg: i18n("ImportedEngines").replace("%1", searchEngines.length).replace("%2", details.searchEngines.length),
 					color: "#41ad49",
 					invert: true
 				});
@@ -112,7 +125,7 @@ $("#selectMozlz4FileButton").addEventListener('change', ev => {
 		// print status message to Options page
 		statusMessage({
 			img: "icons/crossmark.svg",
-			msg: browser.i18n.getMessage("FailedToLoad"),
+			msg: i18n("FailedToLoad"),
 			color: "red",
 			invert: true
 		});
@@ -156,19 +169,23 @@ async function restoreOptions(restoreUserOptions) {
 
 				if ( !el ) continue;
 
-				if ( type === 'boolean')
-					el.checked = o[key];
+				if ( type === 'boolean') {
+					if ( el.nodeName === "SELECT" )
+						el.value = o[key];
+					else
+						el.checked = o[key];
+				}
 
 				if ( type === 'string' || type === 'number' )
-					el.value = o[key];	
+					el.value = o[key];
 			}
 		}
 
 		// restore settings with matching ids
 		traverse(uo, null);
 		
-		$('#quickMenuKey').innerText = keyCodeToString(uo.quickMenuKey) || browser.i18n.getMessage('ClickToSet');
-		$('#contextMenuKey').innerText = keyCodeToString(uo.contextMenuKey) || browser.i18n.getMessage('ClickToSet');
+		$('#quickMenuKey').innerText = Shortcut.keyCodeToString(uo.quickMenuKey) || i18n('ClickToSet');
+		$('#contextMenuKey').innerText = Shortcut.keyCodeToString(uo.contextMenuKey) || i18n('ClickToSet');
 
 		for (let p of document.getElementsByClassName('position')) {
 			p.classList.remove('active')
@@ -176,25 +193,19 @@ async function restoreOptions(restoreUserOptions) {
 				p.classList.add('active');
 		}
 
-		$('#s_searchBarDefaultView').value = uo.searchBarUseOldStyle ? "text" : "grid";
-		$('#s_quickMenuDefaultView').value = uo.quickMenuUseOldStyle ? "text" : "grid";
-		$('#s_sideBarDefaultView').checked = uo.sideBar.singleColumn ? "text" : "grid";
+		$('#s_sideBarDefaultView').value = uo.sideBar.singleColumn ? "text" : "grid";
 		
 		$('#userStyles').disabled = !uo.userStylesEnabled;
-	
-		$('#c_highLightColor0').value = uo.highLight.styles[0].color;
-		$('#c_highLightBackground0').value = uo.highLight.styles[0].background;
-		$('#c_highLightColor1').value = uo.highLight.styles[1].color;
-		$('#c_highLightBackground1').value = uo.highLight.styles[1].background;
-		$('#c_highLightColor2').value = uo.highLight.styles[2].color;
-		$('#c_highLightBackground2').value = uo.highLight.styles[2].background;
-		$('#c_highLightColor3').value = uo.highLight.styles[3].color;
-		$('#c_highLightBackground3').value = uo.highLight.styles[3].background;
+
+		// color pickers for results
+		for ( let i=0;i<4;i++) {
+			$('#c_highLightColor' + i).value = uo.highLight.styles[i].color;
+			$('#c_highLightBackground' + i).value = uo.highLight.styles[i].background;
+		}
+
 		$('#c_highLightColorActive').value = uo.highLight.activeStyle.color;
 		$('#c_highLightBackgroundActive').value = uo.highLight.activeStyle.background;
 		$('#s_highLightOpacity').value = uo.highLight.opacity;
-
-		$('#style_dark').disabled = !uo.nightMode;
 
 		$('#cb_quickMenuToolsLockPersist').checked = (() => {
 			let tool = uo.quickMenuTools.find( t => t.name === "lock"); 
@@ -268,12 +279,32 @@ async function restoreOptions(restoreUserOptions) {
 	}
 
 	return new Promise( async (resolve, reject) => {
-		await browser.runtime.sendMessage({action: "checkForOneClickEngines"});
-		let uo = await browser.runtime.sendMessage({action: "getUserOptions"});
+		await sendMessage({action: "checkForOneClickEngines"});
+		let uo = await sendMessage({action: "getUserOptions"});
 		onGot(uo);
 		resolve();
 	});	
 }
+
+// function objectToKeyStrings(obj, callback) {
+// 	function traverse(o, parentKey) {
+// 		for ( let key in o) {
+
+// 			let longKey = ( parentKey ) ? parentKey + "." + key : key;
+
+// 			let type = typeof o[key];
+
+// 			if ( type === 'object' && !Array.isArray(o[key]) )
+// 				traverse(o[key], longKey);
+// 			else callback(o[key]);
+// 		}
+// 	}
+
+// 	// restore settings with matching ids
+// 	traverse(obj, null);
+// }
+
+// function 
 
 function saveOptions(e) {
 	debounce(_saveOptions, 250, "saveOptionsDebouncer");
@@ -282,8 +313,12 @@ function saveOptions(e) {
 function _saveOptions(e) {
 	
 	function onSet() {
-		browser.browserAction.setIcon({path: userOptions.searchBarIcon || 'icons/logo_notext.svg'});
-		showSaveMessage(browser.i18n.getMessage("saved"), null, document.getElementById('saveNoticeDiv'));
+		if ( browser.action ) // v3
+			browser.action.setIcon({path: userOptions.searchBarIcon || 'icons/logo_notext.svg'});
+		else if ( browser.browser_action ) // v2
+			browser.browser_action.setIcon({path: userOptions.searchBarIcon || 'icons/logo_notext.svg'});
+		
+		showSaveMessage(i18n("saved"), null, document.getElementById('saveNoticeDiv'));
 		$('configSize').innerText = JSON.stringify(userOptions).length + " bytes";
 		return Promise.resolve(true);
 	}
@@ -306,17 +341,21 @@ function _saveOptions(e) {
 
 			if ( !el ) continue;
 
-			if ( type === 'boolean')
-				o[key] = el.checked;
+			if ( type === 'boolean') {
+				if ( el.nodeName === "SELECT")
+					o[key] = el.value.toLowerCase() === 'true';
+				else
+					o[key] = el.checked;
+			}
 
 			if ( type === 'string' )
 				o[key] = el.value;	
 
 			if ( type === 'number' ) {
-			 let i = parseInt(el.value);
-			 let f = parseFloat(el.value);
+				let i = parseInt(el.value);
+				let f = parseFloat(el.value);
 
-			 o[key] = i == f ? i : f;
+				o[key] = i == f ? i : f;
 			}
 		}
 	}
@@ -324,11 +363,7 @@ function _saveOptions(e) {
 	// restore settings with matching ids
 	traverse(userOptions, null);
 
-	
 	let uo = {
-
-		searchBarUseOldStyle: $('#s_searchBarDefaultView').value === "text",
-		quickMenuUseOldStyle: $('#s_quickMenuDefaultView').value === "text",
 
 		searchBarHistory: userOptions.searchBarHistory,
 		searchBarIcon: $('#toolBarIconForm input[type="radio"]:checked').value,
@@ -394,15 +429,36 @@ function _saveOptions(e) {
 			styleEl.parentNode.removeChild(styleEl);
 			
 			return styleText;
-		})(),
+		})()
 
-		blockList: $('#blockList').value.split(/\r?\n/),
 	};
 
 	merge(uo, userOptions);
 
+	// set prefs that don't merge properly
+	userOptions.blockList = $('#blockList').value.split(/\r?\n/);
+	userOptions.customSearchActions = (() => {
+		let cas = [];
+
+		$("additionalSearchActionsTable").querySelectorAll("TR:not(.template):not(.header)").forEach( tr => {
+			
+			cas.push({
+				event:tr.querySelector('[name="event"]').value,
+				button:parseInt(tr.querySelector('[name="button"]').value),
+				altKey:tr.querySelector('[name="altKey"]').checked,
+				ctrlKey:tr.querySelector('[name="ctrlKey"]').checked,
+				metaKey:tr.querySelector('[name="metaKey"]').checked,
+				shiftKey:tr.querySelector('[name="shiftKey"]').checked,
+				action:tr.querySelector('[name="action"]').value,
+				folder:false
+			})
+		});
+
+		return cas;
+	})();
+
 	// prevent DeadObjects
-	var setting = browser.runtime.sendMessage({action: "saveUserOptions", userOptions: JSON.parse(JSON.stringify(userOptions))});
+	var setting = sendMessage({action: "saveUserOptions", userOptions: JSON.parse(JSON.stringify(userOptions))});
 	return setting.then(onSet, onError);
 }
 
@@ -433,6 +489,10 @@ document.addEventListener("DOMContentLoaded", async e => {
 	buildSaveButtons();
 	buildThemes();
 	buildSearchActions();
+	buildCheckboxes();
+	buildToolMasks();
+	buildPermissions();
+	//buildLayoutEditors();
 	hideBrowserSpecificElements();
 
 	// restore settings and set INPUT values
@@ -441,9 +501,10 @@ document.addEventListener("DOMContentLoaded", async e => {
 	// build DOM objects requiring prefs restored
 	buildShortcutTable();
 	buildSearchEngineContainer();
-	buildToolIcons();
+	buildToolsBarIcons();
 	sortAdvancedOptions();
-//	buildAdditionalSearchActionsTable();
+	buildAdditionalSearchActionsTable();
+	setAutoDarkMode();
 
 	addDOMListeners();
 
@@ -467,7 +528,7 @@ document.addEventListener("DOMContentLoaded", async e => {
 
 		ts.forEach(t => {
 
-			let tool = QMtools.find( _t => _t.name === t.name);
+			let tool = QMtools[t.name];
 
 			folder.children.push({
 				type: "tool",
@@ -500,12 +561,16 @@ function addDOMListeners() {
 		}
 	});
 
-	["quickMenuScale", "sideBar.scale", "findBar.scale", "quickMenuIconScale"].forEach( id => {
+	["quickMenuScale", "sideBar.scale", "highLight.findBar.scale", "quickMenuIconScale"].forEach( id => {
 		$(id).addEventListener('input', ev => {
 			$(`i_${id}`).value = (parseFloat(ev.target.value) * 100).toFixed(0) + "%";
 		});
 
 		$(id).dispatchEvent(new Event('input'));
+	});
+
+	$('#nightMode').addEventListener('change', () => {
+		setAutoDarkMode(!userOptions.nightMode);
 	});
 
 	$('#userStylesEnabled').addEventListener('change', e => {
@@ -516,45 +581,31 @@ function addDOMListeners() {
 	$('#contextMenuKey').addEventListener('click', keyButtonListener);
 
 	$('#syncWithFirefoxSearch').addEventListener('change', e => {
-		$('#searchEnginesParentContainer').style.display = e.target.checked ? "none" : null;
+		document.querySelectorAll('[data-hide-on-sync-with-firefox]').forEach( el => el.style.display = e.target.checked ? "none" : null);
 	});
-
-	$('#b_requestClipboardWritePermissions').addEventListener('click', async () => {
-		await browser.permissions.request({permissions: ['clipboardWrite']});
-		window.close();
-	})
-
-	$('#b_requestClipboardReadPermissions').addEventListener('click', async () => {
-		await browser.permissions.request({permissions: ['clipboardRead']});
-		window.close();
-	})
-
-	$('#b_requestDownloadsPermissions').addEventListener('click', async () => {
-		await browser.permissions.request({permissions: ['downloads']});
-		window.close();
-	})
-
-	$('#b_requestNativeMessagingPermissions').addEventListener('click', async () => {
-		await browser.permissions.request({permissions: ['nativeMessaging']});
-		window.close();
-	})
 
 	document.querySelectorAll('.updateNativeApp').forEach(el => el.addEventListener('click', checkAndUpdateNativeApp));
 
-	// hide other request buttons
+	// show permissions message
 	$('[data-tabid="requestPermissionsTab"]').addEventListener('click', async () => {
 		const urlParams = new URLSearchParams(window.location.search);
-		if ( urlParams.get("permission")) {
-			document.querySelectorAll('[data-permission]').forEach( div => {
-				if ( div.dataset.permission !== urlParams.get("permission"))
-					div.style.display = 'none';
-			})
+		const permission = urlParams.get("permission");
+		if ( permission ) {
+			$('requestPermissionsMessage').innerHTML = i18n("requestPermissionsMessage", "<strong>" + permission + "</strong>");
+			$('requestPermissionsMessage').style.display = null;
 		}
 	})
+
+	// color pickers for results
+	document.querySelectorAll('.colorPickerTable input[type="color"]').forEach(el => {
+		const handler = e => el.parentNode.querySelector('label').style.backgroundColor = el.value;
+		el.addEventListener('change', handler);
+		handler();
+	});
 }
 
 document.addEventListener('userOptionsLoaded', e => {
-	$('#searchEnginesParentContainer').style.display = $('#syncWithFirefoxSearch').checked ? "none" : null;
+		document.querySelectorAll('[data-hide-on-sync-with-firefox]').forEach( el => el.style.display = $('#syncWithFirefoxSearch').checked ? "none" : null);
 });
 
 function keyButtonListener(e) {
@@ -565,11 +616,11 @@ function keyButtonListener(e) {
 	e.target.addEventListener('keydown', function(evv) {
 	
 		if ( evv.key === "Escape" ) {
-			e.target.innerText = browser.i18n.getMessage('ClickToSet');
+			e.target.innerText = i18n('ClickToSet');
 			e.target.value = 0;
 		} else {
-			e.target.innerText = keyCodeToString(evv.which);
-			e.target.value = evv.which;
+			e.target.innerText = Shortcut.keyCodeToString(evv.keyCode);
+			e.target.value = evv.keyCode;
 		}
 		
 		saveOptions(e);
@@ -584,23 +635,6 @@ function fixNumberInput(el, _default, _min, _max) {
 	if (!el.value.isInteger) el.value = Math.floor(el.value);
 	if (el.value > _max) el.value = _max;
 	if (el.value < _min) el.value = _min;
-}
-
-function getKeyString(keys) {
-	if ( Array.isArray(keys) ) {
-		keys.forEach((key, index) => {
-			keys[index] = keyCodeToString(key);
-		});
-		
-		console.log(keys);
-	} else {
-	}
-}
-
-function keyCodeToString(code) {
-	if ( code === 0 ) return null;
-	
-	return keyTable[code] /*|| String.fromCharCode(code)*/ || code.toString();
 }
 
 function keyArrayToButtons(arr, options) {
@@ -620,13 +654,13 @@ function keyArrayToButtons(arr, options) {
 	if ( Array.isArray(arr) ) {
 	
 		if (arr.length === 0) {
-			div.innerText = 'text' in options ? options.text : browser.i18n.getMessage('ClickToSet') || "Click to set";
+			div.innerText = 'text' in options ? options.text : i18n('ClickToSet') || "Click to set";
 		}
 		
 		for (let i=0;i<arr.length;i++) {
 
 			let hk = arr[i]
-			let key = keyCodeToString(hk);
+			let key = Shortcut.keyCodeToString(hk);
 			if (key.length === 1) key = key.toUpperCase();
 			
 			div.appendChild(makeButton(key));
@@ -636,8 +670,10 @@ function keyArrayToButtons(arr, options) {
 		if ( arr.ctrl ) div.appendChild(makeButton("Ctrl"));
 		if ( arr.meta ) div.appendChild(makeButton("Meta"));
 		if ( arr.shift ) div.appendChild(makeButton("Shift"));
+
+		let button = makeButton(arr.key);
 		
-		div.appendChild(makeButton(arr.key));
+		div.appendChild(button);
 	} else {
 		console.error('keyCodeToString error')
 		return;
@@ -660,7 +696,7 @@ function hashChange(e) {
 
 	let hash = location.hash.split("#");
 	
-	let buttons = document.querySelectorAll('.tablinks');
+	let buttons = document.querySelectorAll('.tab .tablinks');
 	
 	// no hash, click first button
 	if ( !hash || !hash[1] ) {
@@ -678,28 +714,40 @@ function hashChange(e) {
 
 function makeTabs() {
 	
-	let tabs = document.getElementsByClassName("tablinks");
-	for (let tab of tabs) {
-		tab.addEventListener('click', e => {
+	document.addEventListener('click', e => {
 
-			document.querySelectorAll('.tabcontent').forEach( el => {
-				el.style.display = "none";
-			});
-				
-			// Get all elements with class="tablinks" and remove the class "active"
-			for (let tablink of document.getElementsByClassName("tablinks"))
-				tablink.classList.remove('active');
+		let tab = e.target.closest("button");
 
-			// Show the current tab, and add an "active" class to the button that opened the tab
-			document.getElementById(e.target.dataset.tabid).style.display = "block";
-			e.currentTarget.classList.add('active');
-			
-			location.hash = e.target.dataset.tabid.toLowerCase().replace(/tab$/,"");
+		if ( !tab || !tab.classList.contains("tablinks")) return;
+
+		// for tablinks, tabgroup is attached to the parent node only
+		const tabgroup = tab.parentNode.dataset.tabgroup;
+		const tabid = tab.dataset.tabid;
+
+		document.querySelectorAll(`.tabcontent[data-tabgroup="${tabgroup}"]`).forEach( el => {
+			el.style.display = "none";
 		});
-	}
+		
+		// Get all elements with class="tablinks" and remove the class "active"
+		document.querySelectorAll(`[data-tabgroup="${tabgroup}"] > .tablinks.active`).forEach( el => {
+			el.classList.remove('active');
+		});
+
+		let contentTabs = document.querySelectorAll(`.tabcontent#${tabid}, .tabcontent[data-tabid="${tabid}"]`);
+
+		for ( const content of contentTabs ) {
+			// Show the current tab, and add an "active" class to the button that opened the tab
+			content.style.display = "block";
+			tab.classList.add('active');
+		}
+		
+		// set hash for main nav only
+		if ( tabgroup === 'main_nav')
+			location.hash = tabid.toLowerCase().replace(/tab$/,"");
+	});
 }
 
-function buildToolIcons() {
+function buildToolsBarIcons() {
 
 	function getToolIconIndex(element) {
 		return [].indexOf.call(document.querySelectorAll('.toolIcon'), element);
@@ -749,9 +797,10 @@ function buildToolIcons() {
 	
 	var toolIcons = [];
 	
-	QMtools.forEach( tool => {
+	for ( let key in QMtools ) {
+		let tool = QMtools[key];
 		toolIcons.push({name: tool.name, src: tool.icon, title: tool.title, index: Number.MAX_VALUE, disabled: true});
-	});
+	}
 
 	toolIcons.forEach( toolIcon => {
 		toolIcon.index = userOptions.quickMenuTools.findIndex( tool => tool.name === toolIcon.name );
@@ -768,16 +817,14 @@ function buildToolIcons() {
 	});
 
 	for (let icon of toolIcons) {
-		let img = document.createElement('div');
+
+		let img = createMaskIcon(icon.src);
 		img.disabled = icon.disabled;
 		img.style.opacity = (img.disabled) ? .4 : 1;
-		img.className = 'toolIcon';
+		img.classList.add('toolIcon');
 		img.setAttribute('draggable', true);
-		img.src = icon.src;
 		img.setAttribute('data-title',icon.title);
 		img.name = icon.name;
-		img.classList.add('tool');
-		img.style.setProperty('--mask-image', `url(${icon.src})`);
 
 		img.addEventListener('dragstart',dragstart_handler);
 		img.addEventListener('dragend',dragend_handler);
@@ -797,7 +844,7 @@ function buildToolIcons() {
 		});
 		
 		img.addEventListener('mouseout', e => {
-			t_toolIcons.innerText = browser.i18n.getMessage(t_toolIcons.dataset.i18n);
+			t_toolIcons.innerText = i18n(t_toolIcons.dataset.i18n);
 		});
 
 		$('#toolIcons').appendChild(img);
@@ -817,11 +864,11 @@ function buildPositionWidget() {
 		let t_position = $('#t_position');
 		el.addEventListener('mouseover', e => {
 			let parts = e.target.dataset.position.split(" ");
-			t_position.innerText = browser.i18n.getMessage("PositionRelativeToCursor").replace("%1", browser.i18n.getMessage(parts[0])).replace("%2",browser.i18n.getMessage(parts[1]));
+			t_position.innerText = i18n("PositionRelativeToCursor").replace("%1", i18n(parts[0])).replace("%2",i18n(parts[1]));
 		});
 		
 		el.addEventListener('mouseout', e => {
-			t_position.innerText = browser.i18n.getMessage(t_position.dataset.i18n);
+			t_position.innerText = i18n(t_position.dataset.i18n);
 		});
 		
 	}
@@ -878,7 +925,7 @@ function showInfoMsg(el, msg) {
 // 	let i18n_tooltips = document.querySelectorAll('[data-i18n_tooltip]');
 	
 // 	for (let el of i18n_tooltips) {
-// 		el.dataset.msg = browser.i18n.getMessage(el.dataset.i18n_tooltip + 'Tooltip') || el.dataset.msg || el.dataset.i18n_tooltip;
+// 		el.dataset.msg = i18n(el.dataset.i18n_tooltip + 'Tooltip') || el.dataset.msg || el.dataset.i18n_tooltip;
 		
 // 		el.addEventListener('mouseenter', e => {
 // 			showInfoMsg(el, el.dataset.msg);
@@ -892,135 +939,16 @@ function showInfoMsg(el, msg) {
 
 // import/export buttons
 function buildImportExportButtons() {
-	
-	function download(filename, json) {
-
-		var blob = new Blob([json], {type: "application/json"});
-		var url  = URL.createObjectURL(blob);
-
-		var a = document.createElement('a');
-		a.href        = url;
-		a.download    = filename;
-
-		document.body.appendChild(a);
-		a.click();
-		document.body.removeChild(a);
-	}
-	
-	let b_export = $('#b_exportSettings');
-	b_export.onclick = function() {
-
-		let date = new Date().toISOString().replace(/:|\..*/g,"").replace("T", "_");
 		
-		if ( userOptions.exportWithoutBase64Icons ) {
-			let uoCopy = Object.assign({}, userOptions);
-			uoCopy.searchEngines.forEach( se => se.icon_base64String = "");
-			findNodes(uoCopy.nodeTree, node => {
-				if ( node.type === "oneClickSearchEngine" )
-					node.icon = "";
-			});
-			download(`ContextSearchOptions_${date}.json`, JSON.stringify(uoCopy));
-		} else {
-			download(`ContextSearchOptions_${date}.json`, JSON.stringify(userOptions));
-		}
-	}
+	let b_export = $('#b_exportSettings');
+	b_export.onclick = exportSettingsHandler;
 	
 	let b_import = $('#b_importSettings');
 	b_import.onclick = function() {
 		$('#importSettings').click();
 	}
 	
-	$('#importSettings').addEventListener('change', e => {
-		var reader = new FileReader();
-
-		// Closure to capture the file information.
-		reader.onload = async () => {
-			try {
-				let newUserOptions = JSON.parse(reader.result);
-				
-				// run a few test to check if it's valid
-				if ( 
-					typeof newUserOptions !== 'object'
-					|| newUserOptions.quickMenu === undefined
-					|| !newUserOptions.searchEngines
-					
-				) {
-					alert(browser.i18n.getMessage("ImportSettingsNotFoundAlert"));
-					return;
-				}
-
-				// let result = await new Promise( res => {
-				// 	$('#importModal').classList.remove('hide');
-
-				// 	$('#importModal .ok').addEventListener('click', e => res(true));
-				// 	$('#importModal .cancel').addEventListener('click', e => res(false));
-				// });
-
-				// $('#importModal').classList.add('hide');
-
-				// if ( !result ) return;
-
-				// else {
-				// 	alert($('#importModal [name="settings"]').checked + "\t" +  $('#importModal [name="engines"]').checked + "\t" +  $('#importModal [name="history"]').checked);
-				// 	return;
-				// }
-				
-				// update imported options
-				let _uo = await browser.runtime.sendMessage({action: "updateUserOptionsObject", userOptions: newUserOptions})
-				
-				try {
-					_uo = await browser.runtime.sendMessage({action: "updateUserOptionsVersion", userOptions: _uo})		
-				} catch ( error ) {
-					console.log(error);
-					if ( !confirm("Failed to update config. This may cause some features to not work. Install anyway?"))
-						return;
-				}
-
-				// load icons to base64 if missing
-				let overDiv = document.createElement('div');
-				overDiv.style = "position:fixed;left:0;top:0;height:100%;width:100%;z-index:9999;background-color:rgba(255,255,255,.85);background-image:url(icons/spinner.svg);background-repeat:no-repeat;background-position:center center;background-size:64px 64px;line-height:100%";
-				let msgDiv = document.createElement('div');
-				msgDiv.style = "text-align:center;font-size:12px;color:black;top:calc(50% + 44px);position:relative;background-color:white";
-				msgDiv.innerText = browser.i18n.getMessage("Fetchingremotecontent");
-				overDiv.appendChild(msgDiv);
-				document.body.appendChild(overDiv);
-				let sesToBase64 = _uo.searchEngines.filter(se => !se.icon_base64String);
-				let details = await loadRemoteIcon({searchEngines: sesToBase64, timeout:10000});
-				_uo.searchEngines.forEach( (se,index) => {
-					let updatedSe = details.searchEngines.find( _se => _se.id === se.id );
-					
-					if ( updatedSe ) _uo.searchEngines[index].icon_base64String = updatedSe.icon_base64String;
-				});
-				
-				// load OCSE favicons
-				if ( browser.search && browser.search.get ) {
-					let ocses = await browser.search.get();
-					findNodes(_uo.nodeTree, node => {
-						if ( node.type === "oneClickSearchEngine" ) {
-							let ocse = ocses.find(_ocse => _ocse.name === node.title);	
-							if ( ocse ) node.icon = ocse.favIconUrl;
-						}
-					});
-				} else {
-					findNodes(_uo.nodeTree, node => {
-						if ( node.type === "oneClickSearchEngine" ) node.hidden = true;
-					});
-				}
-
-				userOptions = _uo;
-				await browser.runtime.sendMessage({action: "saveUserOptions", userOptions: _uo});
-				location.reload();
-				
-
-			} catch(err) {
-				console.log(err);
-				alert(browser.i18n.getMessage("InvalidJSONAlert"));
-			}
-		}
-
-      // Read in the image file as a data URL.
-      reader.readAsText(e.target.files[0]);
-	});
+	$('#importSettings').addEventListener('change', importSettingsHandler);
 }
 
 // click element listed in the hash for upload buttons
@@ -1031,9 +959,40 @@ function buildUploadOnHash() {
 		document.getElementById(params.get('click')).click();
 		history.pushState("", document.title, window.location.pathname);
 	}
+
+	// open search manager to node
+	if (params.has('id') && location.hash == "#engines") {
+	
+		setTimeout(() => {
+			let id = params.get('id');
+			let li = document.querySelector(`LI[data-nodeid="${id}"]`);
+
+			if ( li ) li.dispatchEvent(new MouseEvent('dblclick'));
+		}, 500);
+	}
 }
 
+function listToNodeTree(ul) {
+	let tree = {
+		type:"folder",
+		id: gen()
+	};
+	function traverse(el, folder) {
 
+		if ( el.nodeName === 'LI') {
+			folder.push(JSON.parse(JSON.stringify(el.node)));
+		}
+
+		if ( el.nodeName === 'UL' ) {
+			folder.children = [];
+			el.childNodes.forEach(c => traverse(c, folder.children));
+		}
+	}
+		
+	traverse(ul, tree);
+
+	return tree;
+}
 
 function buildHelpTab() {
 
@@ -1050,95 +1009,108 @@ function buildHelpTab() {
 		return false;
 	}
 	
-	let i18n = document.querySelectorAll('[data-i18n]');
+	let i18ns = document.querySelectorAll('[data-i18n]');
 	
-	for (let el of i18n) {
+	for (let el of i18ns) {
 
 		let textNode = traverse(el);
 		
-		if (browser.i18n.getMessage(el.dataset.i18n)) {
-			textNode.nodeValue = browser.i18n.getMessage(el.dataset.i18n);
+		if (i18n(el.dataset.i18n)) {
+			textNode.nodeValue = i18n(el.dataset.i18n);
+
+				el.addEventListener('dblclick', e => {
+					if ( userOptions.developerMode ) {
+						el.style.backgroundColor = "rgba(0,0,255,.1)";
+						setTimeout(() => el.style.backgroundColor = null, 150);
+						console.log(el.dataset.i18n);
+						navigator.clipboard.writeText(el.dataset.i18n);
+					}
+				})
 			
 			if (el.title === "i18n_text")
-				el.title = browser.i18n.getMessage(el.dataset.i18n);
+				el.title = i18n(el.dataset.i18n);
 		}
-
 	}
 
 	// replace new-style titles
 	document.querySelectorAll('[title^="$"]').forEach( el => {
-		el.title = browser.i18n.getMessage(el.title.replace(/^\$/, "") );
-		el.style.cursor = "help";
+		el.title = i18n(el.title.replace(/^\$/, "") );
+	//	el.style.cursor = "help";
 	});
 
 	// add locale-specific styling
 	var link = document.createElement( "link" );
-	link.href = browser.runtime.getURL('/_locales/' + browser.i18n.getUILanguage() + '/style.css');
+	link.href = browser.runtime.getURL('/_locales/' + i18n("LOCALE_FOLDER") + '/style.css');
 	link.type = "text/css";
 	link.rel = "stylesheet";
 	document.getElementsByTagName( "head" )[0].appendChild( link );
 	
-	// set up localized help pages
-	let help = $('#helpTab');
+	$('.tablinks[data-tabid="helpTab"]').addEventListener('click', e => {
+		e.preventDefault();
+		e.stopPropagation();
+		window.open("https://github.com/ssborbis/ContextSearch-web-ext/blob/master/README.md#features", "_blank");
+	});
+	// // set up localized help pages
+	// let help = $('#helpTab');
 	
-	let loaded = false;
-	let iframe = document.createElement('iframe');
+	// let loaded = false;
+	// let iframe = document.createElement('iframe');
 	
-	iframe.style = 'display:none';
-	iframe.onerror = function() {
-		console.log('error');
-	}
+	// iframe.style = 'display:none';
+	// iframe.onerror = function() {
+	// 	console.log('error');
+	// }
 	
-	iframe.onload = function() {
-		console.log('loaded @ ' + iframe.src);
-		var iframeDocument = iframe.contentDocument;
+	// iframe.onload = function() {
+	// 	console.log('loaded @ ' + iframe.src);
+	// 	var iframeDocument = iframe.contentDocument;
 		
-		if (!iframeDocument) return;
+	// 	if (!iframeDocument) return;
 		
-		var iframeBody = iframeDocument.body;
+	// 	var iframeBody = iframeDocument.body;
 		
-		const parser = new DOMParser();
-		const parsed = parser.parseFromString(iframeBody.innerHTML, `text/html`);
+	// 	const parser = new DOMParser();
+	// 	const parsed = parser.parseFromString(iframeBody.innerHTML, `text/html`);
 		
-		for (let child of parsed.getElementsByTagName('body')[0].childNodes) {
-			help.appendChild(child);
-		}
+	// 	for (let child of parsed.getElementsByTagName('body')[0].childNodes) {
+	// 		help.appendChild(child);
+	// 	}
 
-		help.removeChild(iframe);
+	// 	help.removeChild(iframe);
 		
-		help.querySelectorAll("[data-gif]").forEach( el => {
-			el.addEventListener('click', _e => {
-				let div = document.createElement('div');
-				div.style = 'position:fixed;top:0;bottom:0;left:0;right:0;background-color:rgba(0,0,0,.8);z-index:2;text-align:center';
+	// 	help.querySelectorAll("[data-gif]").forEach( el => {
+	// 		el.addEventListener('click', _e => {
+	// 			let div = document.createElement('div');
+	// 			div.style = 'position:fixed;top:0;bottom:0;left:0;right:0;background-color:rgba(0,0,0,.8);z-index:2;text-align:center';
 				
-				div.onclick = function() {
-					div.parentNode.removeChild(div);
-				}
+	// 			div.onclick = function() {
+	// 				div.parentNode.removeChild(div);
+	// 			}
 				
-				let img = document.createElement('img');
-				img.src = el.dataset.gif;
-				img.style.maxHeight = '75vh';
-				img.style.marginTop = '12.5vh';
-				img.style.maxWidth = '75vw';
+	// 			let img = document.createElement('img');
+	// 			img.src = el.dataset.gif;
+	// 			img.style.maxHeight = '75vh';
+	// 			img.style.marginTop = '12.5vh';
+	// 			img.style.maxWidth = '75vw';
 					
-				img.onload = function() {
-					div.appendChild(img);
-					el.style.backgroundImage = 'url("' + img.src + '")';
-					el.style.backgroundSize = '100% 100%';
-				}
+	// 			img.onload = function() {
+	// 				div.appendChild(img);
+	// 				el.style.backgroundImage = 'url("' + img.src + '")';
+	// 				el.style.backgroundSize = '100% 100%';
+	// 			}
 				
-				help.appendChild(div);
-			});
-		});
-	}
+	// 			help.appendChild(div);
+	// 		});
+	// 	});
+	// }
 	
-	setTimeout(() => {
-		if (!loaded) iframe.src = '/_locales/' + browser.runtime.getManifest().default_locale + '/help.html';
-	}, 250);
+	// setTimeout(() => {
+	// 	if (!loaded) iframe.src = '/_locales/' + browser.runtime.getManifest().default_locale + '/help.html';
+	// }, 250);
 	
-	iframe.src = '/_locales/' + browser.i18n.getUILanguage() + '/help.html';
+	// iframe.src = '/_locales/' + i18n("LOCALE_FOLDER") + '/help.html';
 	
-	help.appendChild(iframe);
+	// help.appendChild(iframe);
 
 }
 	
@@ -1214,8 +1186,11 @@ function buildSearchActions() {
 			"openBackgroundTabKeepOpen": {i18n: "SearchActionsBackgroundTabKeepOpen"},
 			"openNewWindow": {i18n: "SearchActionsNewWindow"},
 			"openNewIncognitoWindow": {i18n: "SearchActionsIncognitoWindow"},
-			"openSideBarAction": {i18n: "SearchActionsSidebarAction", browser: "firefox", minversion: "62"},
+			// "openSideBarAction": {i18n: "SearchActionsSidebarAction", browser: "firefox", minversion: "62"},
+			"openSideBarAction": {i18n: "SearchActionsSidebarAction"},
+			"openPopup": {i18n: "SearchActionsPopup"},
 			"keepMenuOpen": {i18n: "KeepMenuOpen"},
+			"openSplitTab": {i18n: "SearchActionsSplitView"},
 			"noAction": {i18n: "SearchActionsNoAction"}
 		};
 
@@ -1225,7 +1200,7 @@ function buildSearchActions() {
 
 			let o = document.createElement('option');
 			o.value = key;
-			o.innerText = browser.i18n.getMessage(actions[key].i18n);
+			o.innerText = i18n(actions[key].i18n);
 
 			for ( let data in actions[key]) 
 				o.dataset[data] = actions[key][data];
@@ -1236,33 +1211,143 @@ function buildSearchActions() {
 
 	document.querySelectorAll('[data-searchaction]').forEach( el => {
 		addOption(el, el.dataset.searchaction.split(","));
+		el.querySelector('option').selected = true;
 	});
 }
 
+function buildCheckbox(id) {
+	let label = document.createElement('label');
+	let input = document.createElement('input');
+	let span = document.createElement('span');
+
+	label.className = 'container';
+	input.type = 'checkbox';
+	input.id = id;
+	span.className = "checkmark checkmark2";
+
+	label.appendChild(input);
+	label.appendChild(span);
+
+	return label;
+}
+function buildCheckboxes() {
+	document.querySelectorAll('checkbox').forEach(el => {
+		let cb = buildCheckbox(el.dataset.id);
+		el.parentNode.insertBefore(cb,el);
+		el.parentNode.removeChild(el);
+	});
+}
+
+function buildToolMasks() {
+	document.querySelectorAll('tool').forEach( el => {
+		let t = document.createElement('div');
+		t.className = 'tool';
+		t.setAttribute("style", el.getAttribute("style"));
+		t.style.setProperty('--mask-image', `url(icons/${el.dataset.icon})`);
+
+		el.parentNode.insertBefore(t,el);
+		el.parentNode.removeChild(el);
+	})
+}
+
+function buildPermissions() {
+	const _default = $('.permission');
+
+	function setCheckbox(cb, permission) {
+		hasPermission(permission)
+			.then( result => cb.checked = result)
+			.catch(error => debug(error));
+	}
+
+	['<all_urls>', 'bookmarks', 'clipboardRead','clipboardWrite','downloads','nativeMessaging','userScripts']
+		.forEach( permission => {
+			const el = _default.cloneNode(true);
+			const cb = el.querySelector('input');
+			const label = el.querySelector('.label');
+
+			el.dataset.permssion = permission;
+			label.innerText = permission;
+
+			cb.addEventListener('change', async e => {
+				if ( cb.checked ) {
+					if ( permission === '<all_urls>')
+						await browser.permissions.request({origins: [permission]});
+					else
+						await browser.permissions.request({permissions: [permission]});
+				}
+				else {
+					if ( permission === '<all_urls>')
+						await browser.permissions.remove({origins: [permission]});
+					else
+						await browser.permissions.remove({permissions: [permission]});
+				}
+
+				setCheckbox(cb, permission);
+			})
+
+			setCheckbox(cb, permission);
+
+			_default.parentNode.appendChild(el);
+		});
+
+		_default.parentNode.removeChild(_default);
+}
+
+function buildLayoutEditors() {
+	let le = $("quickMenuLayoutEditor");
+	"menuBar,searchBarContainer,quickMenuElement,titleBar,toolBar".split(",").forEach(id => {
+		let div = document.createElement('div');
+		div.dataset.id = id;
+		div.innerText = i18n(i18n_layout_titles[id] || "");
+
+		le.appendChild(div);
+	})
+}
+
 // generate new search.json.mozlz4 
-$("#replaceMozlz4FileButton").addEventListener('change', ev => {
+$("#replaceMozlz4FileButton").addEventListener('change', async ev => {
 	
 	let searchEngines = [];
 	let file = ev.target.files[0];
-	
+
 	// create backup with timestamp
 	exportFile(file, "search.json.mozlz4_" + Date.now() );
 	
-	readMozlz4File(file, text => { // on success
+	readMozlz4File(file, async text => { // on success
 
 		// parse the mozlz4 JSON into an object
-		var json = JSON.parse(text);	
+		var json = JSON.parse(text);
+
+		let version = json.version || 0;
+
+		// if using newer search.json, get the default engines
+		let configEngines = json.engines.filter(eng => eng._isConfigEngine);
 
 		let nodes = findNodes(userOptions.nodeTree, n => ["searchEngine", "oneClickSearchEngine"].includes(n.type) );
 		
-		// console.log(json.engines);
+		// copy the nodes to cache
+		
+		let nodeTreeCopy = {
+			children: JSON.parse(JSON.stringify(nodes))
+		}
+
+		const iconCacher = new IconCacher(nodeTreeCopy, {
+			iconSize: 32
+		});
+
+		let dialog = document.createElement('dialog');
+		dialog.innerHTML = "<div style='text-align:center'>Building search.json.mozlz4 file ...</div><div style='text-align:center'><img src='icons/spinner2.svg' /></div>";
+		document.body.appendChild(dialog);
+		dialog.show(); 
+		await iconCacher.cache();
+		dialog.close();
 		
 		let ses = [];
 
-		nodes.forEach( n => {
+		nodeTreeCopy.children.forEach( (n, i) => {
 			if ( n.type === "searchEngine" ) {
-				let se = userOptions.searchEngines.find( _se => _se.id === n.id );
-				if ( se ) ses.push(CS2FF(se));
+				let se = findNode(userOptions.nodeTree, _n => _n.id === n.id);
+				if ( se ) ses.push(CS2FF(se, version));
 			}
 			
 			if ( n.type === "oneClickSearchEngine" ) {
@@ -1271,94 +1356,157 @@ $("#replaceMozlz4FileButton").addEventListener('change', ev => {
 			}
 		});
 
-		for ( let i in ses) ses[i]._metaData.order = i;
-		
-		// console.log(ses);
+		// console.log(configEngines.map(ce => ce._name));
 
-		json.engines = ses;
+		ses.forEach((se,index) => {
+
+			// console.log('looking for ' + se._name);
+			let i = configEngines.findIndex(ce => ce._name == se._name);
+			if ( i > -1 ) {
+				console.log(se._name + " found. Replacing")
+				ses[index] = Object.assign({}, configEngines[i]);
+				configEngines.splice(i,1);
+			}
+		});
+
+		ses = ses.reverse();
+
+		ses.forEach((s,i) => ses[i]._metaData.order = i);
+
+		json.metaData.visibleDefaultEngines = "";
+		
+		configEngines.forEach(eng => eng._metaData = {"hideOneOffButton": true});
+		
+		json.engines = configEngines.concat(ses);
 
 		exportSearchJsonMozLz4(JSON.stringify(json));
 		
 	});
 	
-	function CS2FF(se) {
+	function CS2FF(se, version = 0) {
 
-		let ff = {
-			_name: se.title,
-			_loadPath: "[other]addEngineWithDetails",
-			description: se.title,
-			__searchForm: se.searchForm,
-			_iconURL: se.icon_base64String,
-			_metaData: {
-				alias: null,
-				order: null
-			},
-			_urls: [
-				{
-					method: se.method,
-					params: se.params,
-					rels: [],
-					template: se.template
-				}
-			],
-			_isAppProvided: false,
-			_orderHint: null,
-			_telemetryId: null,
-			_updateInterval: null,
-			_updateURL: null,
-			_iconUpdateURL: null,
-			_filePath: null,
-			_extensionID: null,
-			_locale: null,
-			_definedAliases: [],
-			queryCharset: se.queryCharset.toLowerCase()
+		let ff = {};
+
+		// new version
+		if ( version >= 13 ) {
+			ff = {
+	      "id": se.id,
+	      "_name": se.title,
+	      "_loadPath": "[other]addEngineWithDetails",
+	      "_iconMapObj": {
+	        "32": se.iconCache || se.icon
+	      },
+	      "_metaData": {
+	        "alias": null,
+	        "hideOneOffButton": se.hidden || false
+	      },
+	      "_urls": [
+	        {
+	         	"method": se.method,
+						"params": se.params,
+						"rels": [],
+						"template": se.template
+					}
+	      ],
+	      "_filePath": null,
+	      "_definedAliases": [],
+	      "queryCharset": se.queryCharset.toLowerCase(),
+	      "_updateInterval": null,
+	      "_updateURL": null
+    	}
+		}
+
+		else {
+			ff = {
+				_name: se.title,
+				_loadPath: "[other]addEngineWithDetails",
+				description: se.title,
+				__searchForm: se.searchForm,
+				_iconURL: se.icon,
+				_iconMapObj: {
+	        "32": se.iconCache || null
+	      },
+				_metaData: {
+					alias: null,
+					order: null
+				},
+				_urls: [
+					{
+						method: se.method,
+						params: se.params,
+						rels: [],
+						template: se.template
+					}
+				],
+				_isAppProvided: false,
+				_orderHint: null,
+				_telemetryId: null,
+				_updateInterval: null,
+				_updateURL: null,
+				_iconUpdateURL: null,
+				_filePath: null,
+				_extensionID: null,
+				_locale: null,
+				_definedAliases: [],
+				queryCharset: se.queryCharset.toLowerCase()
+			}
 		}
 		
 		return ff;
 	}
 });
 
-$('#nightmode').addEventListener('click', () => {
-	userOptions.nightMode = !userOptions.nightMode;
-
-	$('#style_dark').disabled = !userOptions.nightMode;
-	saveOptions();
-});
+function setAutoDarkMode(forceOn) {
+	if ( userOptions.autoTheme ) {
+		$('#style_dark').disabled = !isDarkMode();
+		$('#b_nightMode').style.display = 'none';
+	} else {
+		$('#style_dark').disabled = ( typeof forceOn === "boolean" ) ? !forceOn : !userOptions.nightMode;
+	}
+}
 
 function buildThemes() {
-	$('#quickMenuTheme').innerHTML = null;
-	themes.forEach( t => {
-		let option = document.createElement('option');
-		option.value = t.name;
-		option.innerText = browser.i18n.getMessage(t.name.replace(" ","_")) || t.name;
-		$('#quickMenuTheme').appendChild(option);
+
+	document.querySelectorAll('.themeSelector').forEach( s => {
+		s.innerHTML = null;
+		themes.forEach( t => {
+			let option = document.createElement('option');
+			option.value = t.name;
+			option.innerText = i18n(t.name.replace(" ","_")) || t.name;
+			s.appendChild(option);
+		});
 	});
 }
 
 $('#b_cacheIcons').addEventListener('click', cacheAllIcons);
 
 $('#b_uncacheIcons').addEventListener('click', e => {
-	if ( confirm('remove all icon cache?'))	{
+	if ( confirm(i18n("confirmUncache")))	{
 		uncacheIcons();
 		saveOptions();
 	}
 });
 
 function cacheAllIcons(e) {
-	let result = cacheIcons();
+	let iconCacher = new IconCacher(userOptions.nodeTree, {
+		iconSize: userOptions.cacheIconsMaxSize
+	});
+
 	let msg = document.createElement('div');
 	msg.style = "margin:2px";
 	msg.innerText = "cache progress";
 	e.target.parentNode.insertBefore(msg, e.target.nextSibling);
 
-	let interval = setInterval(() => {
-		msg.innerText = `caching ${result.count - 1} / ${userOptions.searchEngines.length}`;
-	}, 100);
+	const total = findNodes(userOptions.nodeTree, n => n).length
 
-	result.oncomplete = function() {
+	let interval = setInterval((total) => {
+		msg.innerText = `caching ${iconCacher.count - 1} / ${total}`;
+	}, 100, total);
+
+	iconCacher.oncomplete = function() {
 		clearInterval(interval);
-		if ( result.bad.length )
-			msg.innerText = "some icons could not be cached";
+		if ( iconCacher.bad.length )
+			msg.innerText = i18n("warningCache");
 		else
 			msg.innerText = "done";
 
@@ -1369,15 +1517,18 @@ function cacheAllIcons(e) {
 		saveOptions();
 	}
 
-	result.cache();
+	iconCacher.cache();
 }
 
 function buildShortcutTable() {
 	let table = $('#shortcutTable');
 
 	setButtons = (el, key) => {
-		el.innerText = null;
-		el.appendChild(keyArrayToButtons(key));
+		let text = Shortcut.getShortcutStringFromKey(key);
+		if ( text.length === 0 ) text = i18n('ClickToSet');
+
+		el.innerText = text;
+	//	el.appendChild();//keyArrayToButtons(key));
 	}
 
 	defaultToUser = key => {
@@ -1392,7 +1543,7 @@ function buildShortcutTable() {
 		}
 	}
 
-	defaultShortcuts.sort((a,b) => a.name > b.name).forEach( s => {
+	Shortcut.defaultShortcuts.sort((a,b) => a.name > b.name).forEach( s => {
 
 		const us = userOptions.userShortcuts.find(_s => _s.id == s.id);
 		const ds = defaultToUser(s);
@@ -1401,10 +1552,10 @@ function buildShortcutTable() {
 		tr.shortcut = s;
 		tr.appendChild(document.createElement('td'));
 		tr.appendChild(document.createElement('td'))
-			.appendChild(document.createTextNode(browser.i18n.getMessage(s.name) || s.name || s.action));
+			.appendChild(document.createTextNode(i18n(s.name) || s.name || s.action));
 
 		let span = tr.appendChild(document.createElement('td').appendChild(document.createElement('span')));
-		span.title = browser.i18n.getMessage("ClickToSet");
+		span.title = i18n("ClickToSet");
 		span.dataset.id = s.id;
 		span.style = "cursor:pointer;user-select:none;";
 		span.innerText = 'set';
@@ -1428,7 +1579,7 @@ function buildShortcutTable() {
 
 		b.onclick = async () => {
 
-			let key = await shortcutListener(b);
+			let key = await Shortcut.buttonListener(b);
 
 			if ( !key )
 				setUserShortcut(ds);
@@ -1455,55 +1606,6 @@ function buildShortcutTable() {
 
 		saveOptions();
 	}
-}
-
-function shortcutListener(hk, options) {
-
-	options = options || {};
-
-	return new Promise(resolve => {
-			
-		preventDefaults = e => {
-			e.preventDefault();
-			e.stopPropagation();
-		}
-
-		document.addEventListener('keydown', preventDefaults);
-		document.addEventListener('keypress', preventDefaults);
-		
-		hk.innerHTML = '<img src="/icons/spinner.svg" style="height:1em;margin-right:10px;vertical-align:middle" /> ';
-		hk.appendChild(document.createTextNode(browser.i18n.getMessage('PressKey')));
-				
-		document.addEventListener('keyup', e => {
-			
-			e.preventDefault();
-			e.stopPropagation();
-			
-			if ( e.key === "Escape" ) {
-				hk.innerHTML = null;
-				hk.appendChild(keyArrayToButtons(options.defaultKeys || []));
-				resolve(null);
-				return;
-			}
-			
-			let key = {
-				alt: e.altKey,
-				ctrl: e.ctrlKey,
-				meta: e.metaKey,
-				shift: e.shiftKey,
-				key: e.key
-			}
-			
-			hk.innerHTML = null;
-			hk.appendChild(keyArrayToButtons(key));
-								
-			document.removeEventListener('keydown', preventDefaults);
-			document.removeEventListener('keypress', preventDefaults);
-
-			resolve(key);
-			
-		}, {once: true});
-	});	
 }
 
 function imageUploadHandler(el, callback) {
@@ -1555,37 +1657,61 @@ function buildAdvancedOptions() {
 		let type = typeof value;
 
 		let el = document.createElement('input');
-
-		el.id = key;
-
-		if ( type === 'boolean')
-			el.type = 'checkbox';
-
-		if ( type === 'string' )
-			el.type = 'input';
+	
+		el.dataset.id = key;
 		
-		if ( type === 'number' )
-			el.type = 'number';
+		switch (type) {
+			case 'boolean':
+				el.type = 'checkbox';
+				break;
+
+			case 'string':
+				el.type = 'input';
+				break;
+			
+			case 'number':
+				el.type = 'number';
+				break;
+
+			default: 
+				return;
+		}
 
 		return el;
 	}
 
+	// get all top tier settings
+	for ( const key in defaultUserOptions )
+		advancedOptions.push({id: key});
+
 	advancedOptions.forEach( o => {
+
+		// only list options not already in use
+		if ( document.getElementById(o.id) || document.querySelector('[data-id="' + o.id + '"]') ) return;
+
+		let el = makeInput(o.id);
+		if ( !el ) {
+			return debug("Bad -> " + o.id);
+		}
+
+		el.id = o.id;
+
 		let tr = document.createElement('tr');
 		let td1 = document.createElement('td');
 		let td2 = document.createElement('td');
+		let reset = document.createElement('td');
 
 		tr.appendChild(td1);
 		tr.appendChild(td2);
+		tr.appendChild(reset);
 
 		td1.innerText = o.id;
-		td1.title = browser.i18n.getMessage(o.id.replace(".", "_") + "Tooltip") || o.i18n;
+		td1.title = i18n(o.i18n || "") || i18n(o.id.replace(".", "_") + "Tooltip");
 		td1.style.cursor = 'help';
 
-		td2.appendChild(makeInput(o.id));
+		td2.appendChild(el);
 
-
-		$('advancedSettingsTable').appendChild(tr);
+		$('#advancedSettingsTable').appendChild(tr);
 	})
 }
 
@@ -1630,37 +1756,46 @@ function syntaxHighlight(json) {
 function buildAdditionalSearchActionsTable() {
 	let table = $("additionalSearchActionsTable");
 
-	table.querySelectorAll("TR:not(.template)").forEach( tr => tr.parentNode.removeChild(tr));
-	userOptions.customSearchActions.forEach( (sa,index) => {
+	const makeNewRow = sa => {
 		let row = table.querySelector(".template").cloneNode(true);
 		row.className = null;
 
 		table.appendChild(row);
 
-		row.querySelector('.event').value = sa.event;
-		row.querySelector('.button').value = sa.button;
-		row.querySelector('.altKey').value = sa.altKey;
-		row.querySelector('.ctrlKey').value = sa.ctrlKey;
-		row.querySelector('.metaKey').value = sa.metaKey;
-		row.querySelector('.shiftKey').value = sa.shiftKey;
-	});
+		row.querySelector('[name="event"]').value = sa.event;
+		row.querySelector('[name="button"]').value = sa.button;
+		row.querySelector('[name="action"]').value = sa.action;
+		row.querySelector('[name="altKey"]').checked = sa.altKey;
+		row.querySelector('[name="ctrlKey"]').checked = sa.ctrlKey;
+		row.querySelector('[name="metaKey"]').checked = sa.metaKey;
+		row.querySelector('[name="shiftKey"]').checked = sa.shiftKey;
+		
+		row.querySelector('[name="delete"]').onclick = function() {
+			row.parentNode.removeChild(row);
+			saveOptions();
+		}
+	}
+
+	table.querySelectorAll("TR:not(.template):not(.header)").forEach( tr => tr.parentNode.removeChild(tr));
+	userOptions.customSearchActions.forEach( sa => makeNewRow(sa));
+
+	$('newSearchAction').onclick = function(e) {
+		
+		let sa = {
+			"event":"mouseup",
+			"button":0,
+			"altKey":false,
+			"ctrlKey":false,
+			"metaKey":false,
+			"shiftKey":false,
+			"action": "openNewTab",
+			"folder":false
+		}
+
+		makeNewRow(sa);
+		saveOptions();
+	}
 }
-
-// "event":"mouseup",
-// 		"button":0,
-// 		"altKey":false,
-// 		"ctrlKey":false,
-// 		"metaKey":false,
-// 		"shiftKey":false,
-// 		"action": "",
-// 		"folder":false
-
-// window.addEventListener('focus', async e => {
-// 	let uo = await browser.runtime.sendMessage({action: 'getUserOptions'});
-
-// 	if ( JSON.stringify(uo) !== JSON.stringify(userOptions))
-// 		console.log('changed');
-// })
 
 // saveOptions on every change
 document.addEventListener('change', e => {
@@ -1680,30 +1815,33 @@ $('b_manualEdit').addEventListener('click', e => {
 
 	if ( !on ) {
 
-		if ( !confirm(browser.i18n.getMessage("manualeditwarning"))) return;
+		if ( !confirm(i18n("manualeditwarning"))) return;
 
 		$('t_manualEdit').style.height = window.innerHeight - 120 + "px";//$('advancedSettingsTable').getBoundingClientRect().height + "px";
 		$('advancedSettingsTable').style.display = 'none';
 		[$('t_manualEdit'), $('b_manualSave')].forEach( el => el.style.display=null );
 
 		let o = JSON.parse(JSON.stringify(userOptions));
-		delete o.searchEngines;
 		delete o.searchBarHistory;
 		delete o.nodeTree;
 
 		const ordered = Object.keys(o).sort().reduce(
-		  (obj, key) => { 
-		    obj[key] = o[key]; 
-		    return obj;
-		  }, 
-	  	{}
+			(obj, key) => { 
+			obj[key] = o[key]; 
+			return obj;
+		}, 
+		{}
 		);
 
-		$('t_manualEdit').innerHTML = syntaxHighlight(JSON.stringify(ordered, null, 4))
+		// unsafe innerHTML fix
+		const html = syntaxHighlight(JSON.stringify(ordered, null, 4));
+		appendSanitizedHTML(html, $('t_manualEdit')) 
+
+		//$('t_manualEdit').innerHTML = syntaxHighlight(JSON.stringify(ordered, null, 4))
 	} else {
-		 $('advancedSettingsTable').style.display = null;
-		 [$('t_manualEdit'), $('b_manualSave')].forEach( el => el.style.display='none' );
-		 $('b_manualSave').classList.remove('changed');
+		$('advancedSettingsTable').style.display = null;
+		[$('t_manualEdit'), $('b_manualSave')].forEach( el => el.style.display='none' );
+		$('b_manualSave').classList.remove('changed');
 	}
 })
 
@@ -1726,12 +1864,11 @@ $('b_manualSave').addEventListener('click', e => {
 });
 
 $("#b_resetUserOptions").addEventListener('click', e => {
-	if ( confirm(browser.i18n.getMessage("resetUserOptionsConfirm")) ) {
+	if ( confirm(i18n("resetUserOptionsConfirm")) ) {
 		newUserOptions = JSON.parse(JSON.stringify(defaultUserOptions));
-		newUserOptions.searchEngines = JSON.parse(JSON.stringify(userOptions.searchEngines));
 		newUserOptions.nodeTree = JSON.parse(JSON.stringify(userOptions.nodeTree));
 
-		browser.runtime.sendMessage({action: "saveUserOptions", userOptions: newUserOptions})
+		sendMessage({action: "saveUserOptions", userOptions: newUserOptions})
 			.then(() => location.reload());
 	}
 });
@@ -1805,23 +1942,15 @@ function createEditMenu() {
 	overdiv.style.opacity = null;
 }
 
-function createMaskIcon(src) {
-	let tool = document.createElement('div');
-	tool.className = 'tool';
-	tool.style.setProperty('--mask-image', `url(${src})`);
-
-	return tool;
-}
-
 async function checkAndUpdateNativeApp() {
-	if ( !browser.runtime.sendNativeMessage ) return alert('Native app not connected!');
+	if ( !browser.runtime.sendNativeMessage ) return alert(i18n('NativeAppMissing'));
 
 	browser.runtime.sendNativeMessage("contextsearch_webext", {checkForUpdate:true}).then( newVersion => {
 		if ( newVersion ) {
-			if (confirm("Update native app script to version " + newVersion + "?"))
+			if (confirm(i18n("UpdateToVersion", newVersion)))
 				browser.runtime.sendNativeMessage("contextsearch_webext", {update:true});
 		} else {
-			alert('Latest version already installed');
+			alert(i18n("LatestVersionAlreadyInstalled"));
 		}
 	});
 }
@@ -1830,4 +1959,76 @@ async function checkForNativeAppUpdate() {
 	if ( !browser.runtime.sendNativeMessage ) return false;
 
 	return browser.runtime.sendNativeMessage("contextsearch_webext", {checkForUpdate:true});
+}
+
+function makeFolderBrowser(tree) {
+
+	let ul = document.createElement('ul');
+	ul.classList.add('folderBrowser')
+
+	traverse(tree, ul);
+
+	function traverse(node, parentEl) {
+
+		if ( !node.id ) return;
+		
+		let _li = document.createElement('li');
+		_li.nodeid = node.id;
+		_li.title = node.title;
+		_li.node = node;
+
+		let img = new Image();
+		img.src = getIconFromNode(node);
+		img.style.marginRight = '8px';
+		_li.appendChild(img);
+		_li.appendChild(document.createTextNode(node.title));
+
+		if (_li.node.type === "oneClickSearchEngine") {
+			_li.appendChild(document.createElement('firefox-icon'));
+		}
+
+		parentEl.appendChild(_li);
+
+		if ( node.hidden ) _li.style.opacity = .5;
+
+		if ( node.children ) {
+			let _ul = document.createElement('ul');
+			_li.appendChild(_ul);
+
+			_ul.node = node;
+
+			let collapse = document.createElement('span');
+			collapse.innerText = '+';
+			collapse.className = "collapseOld";
+			_li.insertBefore(collapse,_li.firstChild);
+			_ul.style.display = 'none';
+
+			collapse.onclick = function() {	
+				_ul.style.display = _ul.style.display ? null : 'none';
+				collapse.innerText = _ul.style.display ? "+" : "-";
+			}
+
+			node.children.forEach( child => traverse(child, _ul) );
+		}
+	}
+
+	ul.querySelectorAll('li').forEach( li => {
+
+		li.setAttribute("draggable", "true");
+
+		li.ondragstart = function(e) {
+			e.stopPropagation();
+
+			e.dataTransfer.setData("text/plain", li.nodeid);
+			e.effectAllowed = "copyMove";
+			// e.preventDefault();
+			window.dragSource = li;
+		}
+
+		li.ondragend = function(e) {e.preventDefault();}
+	});
+
+	ul.querySelector('ul').style.display = null;
+
+	return ul;
 }
